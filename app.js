@@ -1264,7 +1264,7 @@ function renderDoorprizeWinnersTable() {
       <td><strong>${escapeHtml(w.nik)}</strong></td>
       <td>${escapeHtml(w.nama)}</td>
       <td>${escapeHtml(w.divisi || "-")}</td>
-      <td><span class="badge badge-primary">${escapeHtml(w.batch || "")}</span> <strong>${escapeHtml(w.hadiah)}</strong></td>
+      <td><span class="badge ${w.batch === "BATCH TAMBAHAN" ? "badge-gold" : "badge-primary"}">${escapeHtml(w.batch || "")}</span> <strong>${escapeHtml(w.hadiah)}</strong></td>
       <td>${w.gambar ? `<img src="${escapeHtml(w.gambar)}" class="winner-thumb" alt="Hadiah" />` : "-"}</td>
       <td>${w.claimed ? `<span class="badge badge-success">✅ Sudah Diambil</span>` : `<span class="badge badge-warning">⏳ Menunggu Ambil</span>`}</td>
       ${isAdminUser ? `
@@ -1296,16 +1296,42 @@ window.unclaimWinner = async (id) => {
 window.forfeitWinnerById = async (id) => {
   const target = winnersList.find((w) => w.id === id);
   if (!target) return;
-  if (!confirm(`Gugurkan pemenang ${target.nama} (${target.hadiah})? Stok hadiah akan dikembalikan.`)) return;
+  if (!confirm(`Gugurkan pemenang ${target.nama} (${target.hadiah})?\nHadiah akan otomatis masuk ke "BATCH TAMBAHAN".`)) return;
+
+  const EXTRA_BATCH_NAME = "BATCH TAMBAHAN";
   const ops = [
     { type: "delete", ref: doc(db, "doorprize_winners", id) },
     { type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: increment(-1) }, options: { merge: true } }
   ];
-  if (target.prizeId) {
-    ops.push({ type: "update", ref: doc(db, "doorprize_prizes", target.prizeId), data: { won: increment(-1) } });
+
+  // Cek apakah hadiah yang sama sudah ada di BATCH TAMBAHAN
+  const existingExtra = prizesList.find(
+    (p) => (p.batch || "").trim() === EXTRA_BATCH_NAME &&
+           (p.hadiah || "").trim().toLowerCase() === (target.hadiah || "").trim().toLowerCase()
+  );
+
+  if (existingExtra) {
+    ops.push({
+      type: "update",
+      ref: doc(db, "doorprize_prizes", existingExtra.id),
+      data: { qty: increment(1) }
+    });
+  } else {
+    ops.push({
+      type: "set",
+      ref: doc(collection(db, "doorprize_prizes")),
+      data: {
+        batch: EXTRA_BATCH_NAME,
+        hadiah: target.hadiah,
+        qty: 1,
+        won: 0,
+        gambar: target.gambar || ""
+      }
+    });
   }
+
   await commitInChunks(ops);
-  await loadDoorprizeAdmin();
+  await loadDoorprizeAdmin(EXTRA_BATCH_NAME);
 };
 
 async function processClaimScan() {
@@ -2100,7 +2126,7 @@ window.deleteMateriAdmin = async (id) => {
 };
 
 // Doorprize Admin
-async function loadDoorprizeAdmin() {
+async function loadDoorprizeAdmin(preferredBatch = null) {
   const [pSnap, wSnap] = await Promise.all([
     getDocs(collection(db, "doorprize_prizes")),
     getDocs(collection(db, "doorprize_winners"))
@@ -2119,13 +2145,27 @@ async function loadDoorprizeAdmin() {
     batchesMap[b].totalSisa += Math.max(0, qty - won);
   });
 
-  const batchNames = Object.keys(batchesMap);
+  // Urutkan agar "BATCH TAMBAHAN" selalu berada di urutan paling akhir
+  const batchNames = Object.keys(batchesMap).sort((a, b) => {
+    if (a === "BATCH TAMBAHAN") return 1;
+    if (b === "BATCH TAMBAHAN") return -1;
+    return a.localeCompare(b, undefined, { numeric: true });
+  });
+
   const sel = document.getElementById("selectDrawBatch");
   const resetSel = document.getElementById("selectResetBatch");
   if (sel) {
     sel.innerHTML = batchNames.length
       ? batchNames.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)} (Sisa: ${batchesMap[b].totalSisa}/${batchesMap[b].totalQty})</option>`).join("")
       : `<option value="">-- Belum ada hadiah --</option>`;
+
+    // Auto-pindah ke batch selanjutnya yang masih punya sisa hadiah
+    if (preferredBatch && batchesMap[preferredBatch] && batchesMap[preferredBatch].totalSisa > 0) {
+      sel.value = preferredBatch;
+    } else {
+      const nextAvailable = batchNames.find((b) => batchesMap[b].totalSisa > 0);
+      if (nextAvailable) sel.value = nextAvailable;
+    }
   }
   if (resetSel) {
     resetSel.innerHTML = `<option value="none" selected>-- Pilih Reset --</option>` +
@@ -2138,7 +2178,7 @@ async function loadDoorprizeAdmin() {
     tbody.innerHTML = prizesList.length
       ? prizesList.map((p) => `
           <tr>
-            <td><span class="badge badge-primary">${escapeHtml(p.batch)}</span></td>
+            <td><span class="badge ${p.batch === "BATCH TAMBAHAN" ? "badge-gold" : "badge-primary"}">${escapeHtml(p.batch)}</span></td>
             <td><strong>${escapeHtml(p.hadiah)}</strong></td>
             <td>${p.qty}</td>
             <td>${p.won || 0}</td>
