@@ -314,9 +314,9 @@
 
             <div id="proxySelectionBox" class="hidden mt-2" style="background:#fffbeb; border:1px solid #fde68a; border-radius:10px; padding:14px;">
               <h4 style="color:#92400e;">Pilih Anggota yang Mewakili Anda</h4>
-              <p class="small muted mt-1">Ketik NIK anggota wakil (rekomendasi: 6 digit NIK agar hemat kuota server):</p>
+              <p class="small muted mt-1">Ketik sebagian <strong>Nama</strong> atau <strong>NIK</strong> anggota wakil (tidak harus 6 digit):</p>
               <div class="input-row mt-1">
-                <input type="text" id="inputCariWakil" class="form-control" placeholder="Ketik NIK anggota wakil..." />
+                <input type="text" id="inputCariWakil" class="form-control" placeholder="Ketik Nama atau NIK anggota wakil..." />
                 <button type="button" id="btnCariWakil" class="btn btn-primary">Cari Wakil</button>
               </div>
               <div id="hasilCariWakil" class="mt-1"></div>
@@ -753,7 +753,7 @@
             <button type="button" id="btnDownloadTemplateMember" class="btn btn-sm btn-outline">Unduh Template Excel</button>
           </div>
           <p class="small muted mb-1">
-            Unggah file Excel dengan kolom: <strong>NIK</strong>, <strong>NAMA</strong>, <strong>DIVISI</strong> (opsional: <strong>NO_HP</strong>). Otomatis dipecah per 500 baris (batas <code>writeBatch</code> Firestore).
+            Unggah file Excel dengan kolom: <strong>NIK</strong>, <strong>NAMA</strong>, <strong>DIVISI</strong> (opsional: <strong>NO_HP</strong>). Otomatis dipecah per 450 baris dan langsung memperbarui indeks pencarian cepat.
           </p>
           <div class="input-row">
             <input type="file" id="fileMasterExcel" accept=".xlsx,.xls" class="form-control" />
