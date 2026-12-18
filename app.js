@@ -98,7 +98,7 @@ function decryptNik(encodedStr) {
 // console.log(encryptNik("100201"));
 
 const PRIORITY_PRIZE_ALLOCATION = {
-   "dGJsZmty": "Kulkas",
+  "dGJsZmty": "Kulkas",
 };
 
 // ==================== CACHE INDEKS RINGKAS (1 READ SAJA!) ====================
@@ -1282,6 +1282,57 @@ function renderDoorprizeWinnersTable() {
 
 document.getElementById("searchWinnersDoorprize")?.addEventListener("input", renderDoorprizeWinnersTable);
 
+window.markWinnerClaimed = async (id) => {
+  const claimedTime = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  await updateDoc(doc(db, "doorprize_winners", id), { claimed: true, claimedTime });
+  await loadPublicWinners();
+};
+
+window.unclaimWinner = async (id) => {
+  await updateDoc(doc(db, "doorprize_winners", id), { claimed: false, claimedTime: "" });
+  await loadPublicWinners();
+};
+
+window.forfeitWinnerById = async (id) => {
+  const target = winnersList.find((w) => w.id === id);
+  if (!target) return;
+  if (!confirm(`Gugurkan pemenang ${target.nama} (${target.hadiah})? Stok hadiah akan dikembalikan.`)) return;
+  const ops = [
+    { type: "delete", ref: doc(db, "doorprize_winners", id) },
+    { type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: increment(-1) }, options: { merge: true } }
+  ];
+  if (target.prizeId) {
+    ops.push({ type: "update", ref: doc(db, "doorprize_prizes", target.prizeId), data: { won: increment(-1) } });
+  }
+  await commitInChunks(ops);
+  await loadDoorprizeAdmin();
+};
+
+async function processClaimScan() {
+  const input = document.getElementById("inputScanClaimNik");
+  const alertEl = document.getElementById("scanClaimAlert");
+  const nik = normalizeNik(input.value);
+  if (!nik) return;
+  input.value = "";
+  input.focus();
+
+  const found = winnersList.find((w) => normalizeNik(w.nik) === nik);
+  if (!found) {
+    alertEl.innerHTML = `<div class="alert-danger-note">❌ NIK ${escapeHtml(nik)} tidak terdaftar sebagai pemenang doorprize.</div>`;
+    return;
+  }
+  if (found.claimed) {
+    alertEl.innerHTML = `<div style="background:#fef3c7; border:1px solid #f59e0b; padding:12px; border-radius:10px;">⚠️ Hadiah <strong>${escapeHtml(found.hadiah)}</strong> untuk <strong>${escapeHtml(found.nama)}</strong> sudah diambil (${escapeHtml(found.claimedTime || "-")}).</div>`;
+    return;
+  }
+  await window.markWinnerClaimed(found.id);
+  alertEl.innerHTML = `<div style="background:#dcfce7; border:2px solid #16a34a; padding:12px; border-radius:10px;">✅ Hadiah <strong>${escapeHtml(found.hadiah)}</strong> diserahkan kepada <strong>${escapeHtml(found.nama)} (${escapeHtml(nik)})</strong>.</div>`;
+}
+document.getElementById("btnVerifyClaimScan")?.addEventListener("click", processClaimScan);
+document.getElementById("inputScanClaimNik")?.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); processClaimScan(); }
+});
+
 document.getElementById("btnStandbyDraw")?.addEventListener("click", async () => {
   if (!isAdminUser) return;
   await setDoc(doc(db, "doorprize", "liveState"), {
@@ -1294,6 +1345,29 @@ document.getElementById("btnStandbyDraw")?.addEventListener("click", async () =>
     divisi: "Harap tunggu panitia memulai sesi pengundian berikutnya",
     winners: []
   });
+});
+
+document.getElementById("btnResetBatchDoorprize")?.addEventListener("click", async () => {
+  const val = document.getElementById("selectResetBatch")?.value;
+  if (!val || val === "none") return alert("Pilih batch yang akan direset terlebih dahulu.");
+  if (!confirm(val === "ALL" ? "Reset SEMUA pemenang doorprize?" : `Reset semua pemenang pada ${val}?`)) return;
+
+  const ops = [];
+  if (val === "ALL") {
+    winnersList.forEach((w) => ops.push({ type: "delete", ref: doc(db, "doorprize_winners", w.id) }));
+    prizesList.forEach((p) => ops.push({ type: "update", ref: doc(db, "doorprize_prizes", p.id), data: { won: 0 } }));
+    ops.push({ type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: 0 }, options: { merge: true } });
+  } else {
+    const toDelete = winnersList.filter((w) => (w.batch || "").trim() === val);
+    toDelete.forEach((w) => ops.push({ type: "delete", ref: doc(db, "doorprize_winners", w.id) }));
+    prizesList.filter((p) => (p.batch || "").trim() === val).forEach((p) => {
+      ops.push({ type: "update", ref: doc(db, "doorprize_prizes", p.id), data: { won: 0 } });
+    });
+    ops.push({ type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: increment(-toDelete.length) }, options: { merge: true } });
+  }
+  await commitInChunks(ops);
+  await loadDoorprizeAdmin();
+  alert("✓ Reset doorprize selesai.");
 });
 
 // ==================== 6. PRESENSI & BINGKISAN (ADMIN ONLY) ====================
@@ -1534,7 +1608,6 @@ async function processScanBingkisan() {
   inputEl.value = "";
   inputEl.focus();
 
-  // Tetap baca langsung dokumen asli members/{nik} (1 read) agar status selalu real-time antar meja panitia
   const snap = await getDoc(doc(db, "members", nik));
   if (!snap.exists() || !snap.data().checkedIn) {
     fb.innerHTML = `<div class="alert-danger-note">❌ NIK ${escapeHtml(nik)} belum Presensi Hari-H / tidak terdaftar.</div>`;
@@ -1705,7 +1778,105 @@ window.resetSingleMemberAccount = async (nik) => {
   alert(`✓ Akun NIK ${nik} berhasil direset.`);
 };
 
-// Upload Master Anggota (PARALEL writeBatch + auto-generate cache/membersIndex!)
+// ==================== TEMPLATE & EXPORT EXCEL ====================
+document.getElementById("btnDownloadTemplateMember")?.addEventListener("click", () => {
+  const ws = XLSX.utils.json_to_sheet([
+    { NIK: "100201", NAMA: "Budi Santoso", DIVISI: "PRODUKSI", NO_HP: "081234567890" },
+    { NIK: "100202", NAMA: "Siti Aminah", DIVISI: "KEUANGAN", NO_HP: "081298765432" }
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "TemplateAnggota");
+  XLSX.writeFile(wb, "Template_Master_Anggota.xlsx");
+});
+
+document.getElementById("btnDownloadTemplatePresensi")?.addEventListener("click", () => {
+  const ws = XLSX.utils.json_to_sheet([
+    { NIK: "100201", NAMA: "Budi Santoso", DIVISI: "PRODUKSI", WAKTU: "08:00:00" },
+    { NIK: "100202", NAMA: "Siti Aminah", DIVISI: "KEUANGAN", WAKTU: "08:05:12" }
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "TemplatePresensi");
+  XLSX.writeFile(wb, "Template_Backup_Presensi.xlsx");
+});
+
+document.getElementById("btnDownloadTemplatePrize")?.addEventListener("click", () => {
+  const ws = XLSX.utils.json_to_sheet([
+    { BATCH: "BATCH 1", HADIAH: "Rice Cooker", QTY: 5, GAMBAR: "" },
+    { BATCH: "BATCH 2", HADIAH: "Kulkas 1 Pintu", QTY: 1, GAMBAR: "" }
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "TemplateHadiah");
+  XLSX.writeFile(wb, "Template_Hadiah_Doorprize.xlsx");
+});
+
+document.getElementById("btnDownloadAkunExcel")?.addEventListener("click", () => {
+  const rows = allAdminAccountsList.map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Username: m.username || m.nik,
+    Password: m.password || m.kode || m.nik
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "DataAkunAnggota");
+  XLSX.writeFile(wb, "Data_Akun_Anggota_RAT.xlsx");
+});
+
+document.getElementById("btnExportPresensi")?.addEventListener("click", () => {
+  const rows = allPresensiMembers.map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Tahap_1: m.status || "belum",
+    Presensi_Hari_H: (m.checkedIn || m.hadir) ? "HADIR" : "BELUM",
+    Waktu_Hadir: m.waktuHadir || "",
+    Diwakili_Oleh: m.diwakiliOleh?.nama ? `${m.diwakiliOleh.nama} (${m.diwakiliOleh.nik})` : ""
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "RekapPresensi");
+  XLSX.writeFile(wb, "Rekap_Presensi_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExportBingkisan")?.addEventListener("click", () => {
+  const rows = bingkisanEligibleMembers.map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    Waktu_Hadir: m.waktuHadir || "",
+    Status_Bingkisan: m.bingkisanTaken ? "SUDAH AMBIL" : "BELUM",
+    Waktu_Ambil: m.waktuBingkisan || ""
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "RekapBingkisan");
+  XLSX.writeFile(wb, "Rekap_Bingkisan_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExportWinners")?.addEventListener("click", () => {
+  const rows = winnersList.map((w, i) => ({
+    No: i + 1,
+    NIK: w.nik,
+    Nama: w.nama || "",
+    Divisi: w.divisi || "",
+    Batch: w.batch || "",
+    Hadiah: w.hadiah || "",
+    Status_Ambil: w.claimed ? "SUDAH DIAMBIL" : "BELUM",
+    Waktu_Ambil: w.claimedTime || ""
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "PemenangDoorprize");
+  XLSX.writeFile(wb, "Rekap_Pemenang_Doorprize_RAT.xlsx");
+});
+
+// ==================== UPLOAD MASTER ANGGOTA ====================
 document.getElementById("btnUploadMaster")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnUploadMaster");
   const file = document.getElementById("fileMasterExcel").files[0];
@@ -1734,7 +1905,6 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
           data: { nik, nama, divisi, noHp, username: nik, password: nik, kode: nik, isDefaultPass: true, hadir: false, checkedIn: false, status: "" },
           options: { merge: true }
         });
-        // Tanpa password/noHp agar aman dibaca publik untuk pencarian wakil
         indexList.push({ nik, nama, divisi });
       }
     });
@@ -1761,6 +1931,133 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
     btn.textContent = "Upload Master Anggota";
   }
 });
+
+// ==================== UPLOAD MANUAL BACKUP PRESENSI (EXCEL) ====================
+document.getElementById("btnUploadManualPresensi")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnUploadManualPresensi");
+  const fileInput = document.getElementById("fileUploadManualPresensi");
+  const fb = document.getElementById("uploadPresensiFeedback");
+  const file = fileInput?.files[0];
+
+  if (!file) {
+    fb.innerHTML = `<p class="small text-danger">Pilih file Excel backup presensi terlebih dahulu.</p>`;
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Membaca Excel...";
+  fb.innerHTML = `<p class="small muted">Memproses file Excel...</p>`;
+
+  try {
+    const wb = XLSX.read(await file.arrayBuffer());
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
+    const ops = [];
+    const defaultWaktu = new Date().toLocaleTimeString("id-ID", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+
+    rows.forEach((r) => {
+      const clean = {};
+      Object.keys(r).forEach((k) => clean[k.trim().toUpperCase()] = r[k]);
+      const nik = normalizeNik(clean.NIK || clean["NO INDUK"] || clean["NO. INDUK"]);
+      if (!nik) return;
+
+      const nama = String(clean.NAMA || clean["NAMA LENGKAP"] || "").trim();
+      const divisi = String(clean.DIVISI || clean.BAGIAN || "").trim();
+      const waktuHadir = String(clean.WAKTU || clean["WAKTU HADIR"] || defaultWaktu).trim();
+
+      const dataUpdate = {
+        nik,
+        status: "hadir",
+        checkedIn: true,
+        hadir: true,
+        waktuHadir
+      };
+      if (nama) dataUpdate.nama = nama;
+      if (divisi) dataUpdate.divisi = divisi;
+
+      ops.push({
+        type: "set",
+        ref: doc(db, "members", nik),
+        data: dataUpdate,
+        options: { merge: true }
+      });
+    });
+
+    if (!ops.length) {
+      fb.innerHTML = `<p class="small text-danger">Tidak ada baris valid ditemukan (pastikan ada kolom <strong>NIK</strong>).</p>`;
+      return;
+    }
+
+    btn.textContent = `⏳ Mengunggah ${ops.length} presensi...`;
+    fb.innerHTML = `<p class="small muted">Mengunggah <strong>${ops.length}</strong> data presensi ke server...</p>`;
+
+    await commitInChunks(ops);
+    doorprizePoolCache = null;
+    fileInput.value = "";
+
+    fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px 12px; border-radius:8px; color:#14532d; font-size:0.88rem;">
+      ✅ Berhasil menerapkan backup presensi untuk <strong>${ops.length}</strong> anggota!
+    </div>`;
+
+    await loadPresensiData();
+    await loadMasterStats();
+  } catch (err) {
+    fb.innerHTML = `<p class="small text-danger">Gagal upload backup presensi: ${escapeHtml(err.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Upload & Terapkan Presensi";
+  }
+});
+
+// ==================== HAPUS & RESET MASTER / PRESENSI ====================
+document.getElementById("btnDeleteSingleMember")?.addEventListener("click", async () => {
+  const nik = normalizeNik(document.getElementById("delSingleNik").value);
+  if (!nik) return alert("Masukkan NIK anggota yang akan dihapus.");
+  if (!confirm(`Hapus data anggota NIK ${nik}?`)) return;
+  await deleteDoc(doc(db, "members", nik));
+  document.getElementById("delSingleNik").value = "";
+  clearMembersIndexCache();
+  doorprizePoolCache = null;
+  await loadMasterStats();
+  await loadMembersAccountTable();
+  alert(`✓ Anggota NIK ${nik} berhasil dihapus.`);
+});
+
+document.getElementById("btnDeleteAllMembers")?.addEventListener("click", async () => {
+  if (!confirm("PERINGATAN: Hapus SELURUH data master anggota? Tindakan ini tidak dapat dibatalkan!")) return;
+  const snap = await getDocs(collection(db, "members"));
+  const ops = snap.docs.map((d) => ({ type: "delete", ref: d.ref }));
+  await commitInChunks(ops);
+  await Promise.all([
+    setDoc(doc(db, "stats", "summary"), { totalCount: 0, terdaftarRegCount: 0, hadirFisikCount: 0, kuasaSahCount: 0, hadirCount: 0 }, { merge: true }),
+    setDoc(doc(db, "cache", "membersIndex"), { list: [], updatedAt: Date.now() })
+  ]);
+  clearMembersIndexCache();
+  doorprizePoolCache = null;
+  await loadMasterStats();
+  await loadMembersAccountTable();
+  alert("✓ Seluruh data master anggota berhasil dihapus.");
+});
+
+async function resetAllPresensiHandler() {
+  if (!confirm("Reset semua status presensi hari-H dan bingkisan?")) return;
+  const snap = await getDocs(collection(db, "members"));
+  const ops = snap.docs.map((d) => ({
+    type: "update",
+    ref: d.ref,
+    data: { checkedIn: false, hadir: false, waktuHadir: "", bingkisanTaken: false, waktuBingkisan: "" }
+  }));
+  await commitInChunks(ops);
+  doorprizePoolCache = null;
+  await loadPresensiData();
+  await loadMasterStats();
+  alert("✓ Semua data presensi hari-H telah direset.");
+}
+document.getElementById("btnResetAllPresensi")?.addEventListener("click", resetAllPresensiHandler);
+document.getElementById("btnResetAllPresensiAdmin")?.addEventListener("click", resetAllPresensiHandler);
 
 // Materi Admin
 function renderMaterialsAdminTable() {
