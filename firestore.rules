@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null;
+    }
+
+    // Konfigurasi beranda & status pendaftaran: semua boleh baca, hanya Admin boleh ubah
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Ringkasan kuorum (stats/summary): semua boleh baca, anggota boleh update counter saat daftar
+    match /stats/{docId} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Galeri (berisi URL Cloudinary & caption): semua boleh baca, hanya Admin boleh tambah/hapus
+    match /gallery/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Materi RAT: semua boleh baca, hanya Admin boleh tambah/ubah/hapus
+    match /materials/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Tanya & Jawab: semua boleh baca & kirim pertanyaan baru, hanya Admin boleh edit jawaban/hapus
+    match /qa/{docId} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if isAdmin();
+    }
+
+    // Data Anggota: boleh dibaca & diperbarui (untuk login/registrasi/ubah sandi),
+    // tapi hapus data hanya boleh oleh Admin
+    match /members/{nik} {
+      allow read, update: if true;
+      allow create, delete: if isAdmin();
+    }
+
+    // Doorprize liveState & pemenang: semua boleh baca, hanya Admin boleh ubah
+    match /doorprize/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /doorprize_prizes/{docId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+    match /doorprize_winners/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}

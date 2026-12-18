@@ -1,0 +1,1788 @@
+import { auth, db, CLOUDINARY_CONFIG, initGlobalAuth } from "./firebase-config.js";
+import {
+  signInWithEmailAndPassword,
+  signOut,
+  EmailAuthProvider,
+  reauthenticateWithCredential
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  addDoc,
+  collection,
+  getDocs,
+  query,
+  where,
+  onSnapshot,
+  writeBatch,
+  increment
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ==================== STATE GLOBAL ====================
+let isAdminUser = false;
+let regOpen = true;
+let verifiedMember = null;
+let selectedWakil = null;
+let allMaterials = [];
+let allQaItems = [];
+let selectedCategory = "ALL";
+let allPresensiMembers = [];
+let allAdminAccountsList = [];
+let computedProxyAnalysis = null;
+let targetKuorum = 50;
+let doorprizeListenerUnsub = null;
+let prizesList = [];
+let winnersList = [];
+let bingkisanEligibleMembers = [];
+let isDrawing = false;
+
+const MEMBER_SESSION_KEY = "kkubsai_member_session";
+
+// ==================== HELPER UMUM ====================
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getLoggedMember() {
+  try {
+    return JSON.parse(sessionStorage.getItem(MEMBER_SESSION_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function isAnyUserAuthenticated() {
+  return Boolean(getLoggedMember() || isAdminUser);
+}
+
+function clearMemberSession() {
+  sessionStorage.removeItem(MEMBER_SESSION_KEY);
+  verifiedMember = null;
+  selectedWakil = null;
+}
+
+function maskText(str, visiblePrefix = 2) {
+  const clean = String(str || "").trim();
+  if (!clean) return "***";
+  return clean.split(" ").map((word) => {
+    if (word.length <= visiblePrefix) return word[0] + "*".repeat(Math.max(2, word.length - 1));
+    return word.slice(0, visiblePrefix) + "*".repeat(word.length - visiblePrefix);
+  }).join(" ");
+}
+
+function normalizeNik(raw) {
+  const cleaned = String(raw || "").trim().toUpperCase().replace(/[.#$\/\[\]]/g, "");
+  return cleaned ? cleaned.padStart(6, "0") : "";
+}
+
+// Helper commit batch Firestore (aman di bawah limit 500 operasi)
+async function commitInChunks(operations) {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    const slice = operations.slice(i, i + CHUNK_SIZE);
+    slice.forEach((op) => {
+      if (op.type === "set") batch.set(op.ref, op.data, op.options || {});
+      else if (op.type === "update") batch.update(op.ref, op.data);
+      else if (op.type === "delete") batch.delete(op.ref);
+    });
+    await batch.commit();
+  }
+}
+
+// ==================== CLOUDINARY UPLOAD ====================
+async function uploadToCloudinary(file) {
+  if (!CLOUDINARY_CONFIG.cloudName || CLOUDINARY_CONFIG.cloudName.includes("GANTI_DENGAN")) {
+    throw new Error("cloudName Cloudinary belum diisi di firebase-config.js.");
+  }
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("upload_preset", CLOUDINARY_CONFIG.uploadPreset);
+
+  const res = await fetch(
+    `https://api.cloudinary.com/v1_1/${CLOUDINARY_CONFIG.cloudName}/image/upload`,
+    { method: "POST", body: formData }
+  );
+  if (!res.ok) throw new Error("Gagal upload foto ke Cloudinary.");
+  const data = await res.json();
+  return data.secure_url;
+}
+
+// ==================== SINKRONISASI UI AUTH ====================
+function syncAuthUI() {
+  const m = getLoggedMember();
+  const sideCard = document.getElementById("sidebarMemberCard");
+  const loggedEls = document.querySelectorAll(".member-logged-only");
+
+  const topLoginBtn = document.getElementById("btnOpenUnifiedLogin");
+  const topLoginIcon = document.getElementById("topUnifiedLoginIcon");
+  const topLoginText = document.getElementById("topUnifiedLoginText");
+  const sideLoginBtn = document.getElementById("sideUnifiedLoginTrigger");
+  const sideLoginIcon = document.getElementById("sideUnifiedLoginIcon");
+  const sideLoginLabel = document.getElementById("sideUnifiedLoginLabel");
+
+  const isAnyUserLoggedIn = isAnyUserAuthenticated();
+
+  document.querySelectorAll(".member-nav-item").forEach((navBtn) => {
+    navBtn.classList.toggle("nav-locked", !isAnyUserLoggedIn);
+    const lockTag = navBtn.querySelector(".nav-lock-tag");
+    if (lockTag) lockTag.classList.toggle("hidden", isAnyUserLoggedIn);
+  });
+
+  document.getElementById("guestMenuLockBanner")?.classList.toggle("hidden", isAnyUserLoggedIn);
+
+  if (m) {
+    sideCard?.classList.remove("hidden");
+    document.getElementById("sideMemberNama").textContent = m.nama;
+    document.getElementById("sideMemberNik").textContent = `NIK: ${m.nik}`;
+
+    loggedEls.forEach((el) => el.classList.remove("hidden"));
+    document.getElementById("topMemberInitial").textContent = (m.nama || "M").trim()[0].toUpperCase();
+    document.getElementById("topMemberLabel").textContent = `${m.nama} (Anggota)`;
+
+    const qaNamaEl = document.getElementById("qaNama");
+    const qaNikEl = document.getElementById("qaNik");
+    if (qaNamaEl && !qaNamaEl.value) qaNamaEl.value = m.nama;
+    if (qaNikEl && !qaNikEl.value) qaNikEl.value = m.nik;
+  } else {
+    sideCard?.classList.add("hidden");
+    loggedEls.forEach((el) => el.classList.add("hidden"));
+  }
+
+  if (isAnyUserLoggedIn) {
+    if (topLoginBtn) {
+      topLoginBtn.style.background = "rgba(220, 38, 38, 0.88)";
+      topLoginBtn.style.borderColor = "#fca5a5";
+    }
+    if (topLoginIcon) {
+      topLoginIcon.innerHTML = "&#128682;";
+      topLoginIcon.style.background = "#fee2e2";
+      topLoginIcon.style.color = "#991b1b";
+    }
+    if (topLoginText) topLoginText.textContent = "Sign Out / Keluar";
+
+    if (sideLoginBtn) {
+      sideLoginBtn.style.background = "rgba(220, 38, 38, 0.25)";
+      sideLoginBtn.style.borderColor = "rgba(248, 113, 113, 0.5)";
+      sideLoginBtn.style.color = "#fecaca";
+    }
+    if (sideLoginIcon) sideLoginIcon.innerHTML = "&#128682;";
+    if (sideLoginLabel) sideLoginLabel.textContent = "Sign Out / Keluar";
+  } else {
+    if (topLoginBtn) {
+      topLoginBtn.style.background = "";
+      topLoginBtn.style.borderColor = "";
+    }
+    if (topLoginIcon) {
+      topLoginIcon.innerHTML = "&#128272;";
+      topLoginIcon.style.background = "";
+      topLoginIcon.style.color = "";
+    }
+    if (topLoginText) topLoginText.textContent = "Login";
+
+    if (sideLoginBtn) {
+      sideLoginBtn.style.background = "";
+      sideLoginBtn.style.borderColor = "";
+      sideLoginBtn.style.color = "";
+    }
+    if (sideLoginIcon) sideLoginIcon.innerHTML = "&#128272;";
+    if (sideLoginLabel) sideLoginLabel.textContent = "Login Anggota / Admin";
+  }
+
+  renderRegistrasiByAuthState();
+}
+
+// ==================== LOGIN & LOGOUT TERPADU (HEMAT 1 READ) ====================
+const unifiedLoginModal = document.getElementById("unifiedLoginModal");
+const memberChangeModal = document.getElementById("memberChangeAccountModal");
+
+function openUnifiedLoginPopup() {
+  document.getElementById("unifiedLoginErrorMsg").classList.add("hidden");
+  document.getElementById("formUnifiedLogin").reset();
+  unifiedLoginModal.classList.remove("hidden");
+  setTimeout(() => document.getElementById("unifiedLoginUser").focus(), 100);
+}
+
+function closeUnifiedLoginPopup() {
+  unifiedLoginModal.classList.add("hidden");
+}
+
+async function handleUnifiedAuthButtonClick() {
+  if (getLoggedMember()) {
+    if (!confirm("Keluar (Sign Out) dari akun anggota Anda?")) return;
+    clearMemberSession();
+    syncAuthUI();
+    switchView("home");
+    return;
+  }
+  if (isAdminUser && auth.currentUser) {
+    if (!confirm("Keluar (Sign Out) dari Mode Admin?")) return;
+    await signOut(auth);
+    return;
+  }
+  openUnifiedLoginPopup();
+}
+
+document.getElementById("btnOpenUnifiedLogin")?.addEventListener("click", handleUnifiedAuthButtonClick);
+document.getElementById("sideUnifiedLoginTrigger")?.addEventListener("click", handleUnifiedAuthButtonClick);
+document.getElementById("btnBannerLoginNow")?.addEventListener("click", openUnifiedLoginPopup);
+document.getElementById("btnRegGoLogin")?.addEventListener("click", openUnifiedLoginPopup);
+document.getElementById("btnCloseUnifiedLoginModal")?.addEventListener("click", closeUnifiedLoginPopup);
+document.getElementById("btnSkipUnifiedLogin")?.addEventListener("click", closeUnifiedLoginPopup);
+document.getElementById("btnLogoutGlobal")?.addEventListener("click", async () => {
+  if (confirm("Keluar dari Mode Admin?")) await signOut(auth);
+});
+
+unifiedLoginModal?.addEventListener("click", (e) => {
+  if (e.target === unifiedLoginModal) closeUnifiedLoginPopup();
+});
+
+document.getElementById("formUnifiedLogin")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btnSubmitUnifiedLogin");
+  const errEl = document.getElementById("unifiedLoginErrorMsg");
+  const uInput = document.getElementById("unifiedLoginUser").value.trim();
+  const pInput = document.getElementById("unifiedLoginPass").value.trim();
+
+  errEl.classList.add("hidden");
+  btn.disabled = true;
+  btn.textContent = "⏳ Memeriksa Akun...";
+
+  try {
+    clearMemberSession();
+
+    // Admin login via Firebase Auth
+    if (uInput.includes("@")) {
+      await signInWithEmailAndPassword(auth, uInput, pInput);
+      closeUnifiedLoginPopup();
+      syncAuthUI();
+      return;
+    }
+
+    if (isAdminUser && auth.currentUser) {
+      await signOut(auth);
+    }
+
+    // Anggota login HEMAT READ: 1x getDoc berdasarkan NIK, atau 1x query berdasarkan username
+    let matched = null;
+    const nikAttempt = normalizeNik(uInput);
+    const nikSnap = await getDoc(doc(db, "members", nikAttempt));
+
+    if (nikSnap.exists()) {
+      matched = nikSnap.data();
+    } else {
+      const q = query(collection(db, "members"), where("username", "==", uInput));
+      const qSnap = await getDocs(q);
+      if (!qSnap.empty) matched = qSnap.docs[0].data();
+    }
+
+    if (!matched) {
+      errEl.textContent = "Username/NIK tidak ditemukan.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    const validPass = String(matched.password || matched.kode || matched.nik).trim();
+    if (validPass !== pInput) {
+      errEl.textContent = "Password salah.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    sessionStorage.setItem(MEMBER_SESSION_KEY, JSON.stringify({
+      nik: matched.nik,
+      nama: matched.nama,
+      divisi: matched.divisi || "-",
+      username: matched.username || matched.nik
+    }));
+
+    closeUnifiedLoginPopup();
+    syncAuthUI();
+
+    if (String(matched.password || matched.nik) === String(matched.nik)) {
+      if (confirm(`Selamat datang, ${matched.nama}!\nAnda masih menggunakan password default (NIK 6 digit). Ingin mengganti Username & Password sekarang?`)) {
+        openMemberChangeModal();
+      }
+    }
+  } catch (err) {
+    errEl.textContent = uInput.includes("@")
+      ? "Login Admin gagal: Email atau password salah."
+      : "Gagal terhubung ke server: " + err.message;
+    errEl.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Masuk";
+  }
+});
+
+// ==================== UBAH USERNAME & PASSWORD ANGGOTA ====================
+function openMemberChangeModal() {
+  const m = getLoggedMember();
+  if (!m) return;
+  document.getElementById("editMemberNewUsername").value = m.username || m.nik;
+  document.getElementById("editMemberNewPassword").value = "";
+  document.getElementById("editMemberConfirmPassword").value = "";
+  document.getElementById("memberChangeErrorMsg").classList.add("hidden");
+  memberChangeModal.classList.remove("hidden");
+}
+
+document.getElementById("btnOpenChangePassModal")?.addEventListener("click", openMemberChangeModal);
+document.getElementById("btnTopMemberProfile")?.addEventListener("click", openMemberChangeModal);
+document.getElementById("btnCloseMemberChangeModal")?.addEventListener("click", () => {
+  memberChangeModal.classList.add("hidden");
+});
+document.getElementById("btnSideMemberLogout")?.addEventListener("click", () => {
+  clearMemberSession();
+  syncAuthUI();
+  switchView("home");
+});
+
+document.getElementById("formMemberChangeAccount")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const m = getLoggedMember();
+  if (!m) return;
+
+  const newUser = document.getElementById("editMemberNewUsername").value.trim();
+  const newPass = document.getElementById("editMemberNewPassword").value.trim();
+  const confPass = document.getElementById("editMemberConfirmPassword").value.trim();
+  const errEl = document.getElementById("memberChangeErrorMsg");
+  const btn = document.getElementById("btnSaveMemberChange");
+
+  errEl.classList.add("hidden");
+  if (newPass !== confPass) {
+    errEl.textContent = "Konfirmasi password baru tidak sama.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Menyimpan...";
+
+  try {
+    // Cek duplikasi username cukup 1 query
+    const q = query(collection(db, "members"), where("username", "==", newUser));
+    const qSnap = await getDocs(q);
+    const duplicate = qSnap.docs.find((d) => d.id !== m.nik);
+    if (duplicate) {
+      errEl.textContent = "Username sudah digunakan anggota lain.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+
+    await updateDoc(doc(db, "members", m.nik), {
+      username: newUser,
+      password: newPass,
+      kode: newPass,
+      isDefaultPass: false,
+      updatedAt: new Date().toLocaleString("id-ID")
+    });
+
+    m.username = newUser;
+    sessionStorage.setItem(MEMBER_SESSION_KEY, JSON.stringify(m));
+    memberChangeModal.classList.add("hidden");
+    alert("✓ Username dan Password berhasil diperbarui!");
+  } catch (err) {
+    errEl.textContent = "Gagal menyimpan perubahan: " + err.message;
+    errEl.classList.remove("hidden");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "💾 Simpan Perubahan Akun";
+  }
+});
+
+// ==================== NAVIGASI VIEW ====================
+initGlobalAuth((adminState) => {
+  isAdminUser = adminState;
+  if (isAdminUser) {
+    clearMemberSession();
+    unifiedLoginModal.classList.add("hidden");
+    const email = auth.currentUser?.email || "";
+    const adminEmailEl = document.getElementById("adminEmailLabel");
+    const topAdminLabel = document.getElementById("topAdminLabel");
+    if (adminEmailEl) adminEmailEl.textContent = email;
+    if (topAdminLabel) topAdminLabel.textContent = `Admin • ${email.split("@")[0]}`;
+  }
+  syncAuthUI();
+  renderQaList();
+  const activeNav = document.querySelector(".nav-item.active");
+  const currentView = activeNav ? activeNav.dataset.view : "home";
+  if (!isAdminUser && ["presensi", "bingkisan", "admin"].includes(currentView)) {
+    switchView("home");
+  } else {
+    switchView(currentView, true);
+  }
+});
+
+window.switchView = (viewName, bypassLoginCheck = false) => {
+  if (!bypassLoginCheck && !isAnyUserAuthenticated()) {
+    openUnifiedLoginPopup();
+    return;
+  }
+  if (["presensi", "bingkisan", "admin"].includes(viewName) && !isAdminUser) {
+    alert("Menu ini hanya tersedia dalam Mode Admin.");
+    return;
+  }
+
+  document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  document.querySelectorAll(".panel-section").forEach((sec) => {
+    sec.classList.toggle("hidden", sec.id !== `view-${viewName}`);
+  });
+
+  if (viewName === "home") loadDashboardData();
+  else if (viewName === "registrasi") loadRegConfig();
+  else if (viewName === "materi") loadMaterialsData();
+  else if (viewName === "qa") loadQaData();
+  else if (viewName === "doorprize") initDoorprizeView();
+  else if (viewName === "presensi") {
+    loadPresensiData();
+    setTimeout(() => document.getElementById("inputCheckInNik")?.focus(), 150);
+  } else if (viewName === "bingkisan") {
+    loadBingkisanData();
+    setTimeout(() => document.getElementById("inputScanBingkisanNik")?.focus(), 150);
+  } else if (viewName === "admin") loadAllAdminData();
+};
+
+document.getElementById("quickSearchInput")?.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") {
+    if (!isAnyUserAuthenticated()) return openUnifiedLoginPopup();
+    const q = e.target.value.trim().toLowerCase();
+    if (q.includes("reg") || q.includes("daftar")) switchView("registrasi");
+    else if (q.includes("tanya") || q.includes("qa")) switchView("qa");
+    else if (q.includes("door") || q.includes("undi")) switchView("doorprize");
+    else switchView("materi");
+  }
+});
+
+document.getElementById("btnRefreshAll")?.addEventListener("click", () => {
+  if (!isAnyUserAuthenticated()) return openUnifiedLoginPopup();
+  const activeNav = document.querySelector(".nav-item.active");
+  switchView(activeNav ? activeNav.dataset.view : "home");
+});
+
+// ==================== 1. HOME DASHBOARD & GALERI (HEMAT READ) ====================
+let slides = [], currentSlide = 0, slideTimer = null;
+
+function showSlide(index) {
+  if (!slides.length) return;
+  currentSlide = (index + slides.length) % slides.length;
+  document.querySelectorAll(".slide-item").forEach((el, i) => el.classList.toggle("active", i === currentSlide));
+  document.querySelectorAll(".slide-dot").forEach((el, i) => el.classList.toggle("active", i === currentSlide));
+}
+
+function startAutoSlide() {
+  if (slideTimer) clearInterval(slideTimer);
+  if (slides.length > 1) slideTimer = setInterval(() => showSlide(currentSlide + 1), 4000);
+}
+
+document.getElementById("btnPrevSlide")?.addEventListener("click", () => { showSlide(currentSlide - 1); startAutoSlide(); });
+document.getElementById("btnNextSlide")?.addEventListener("click", () => { showSlide(currentSlide + 1); startAutoSlide(); });
+window.goToSlide = (idx) => { showSlide(idx); startAutoSlide(); };
+
+async function loadDashboardData() {
+  const [cfgRes, statRes, galRes] = await Promise.allSettled([
+    getDoc(doc(db, "config", "rat")),
+    getDoc(doc(db, "stats", "summary")),
+    getDocs(collection(db, "gallery"))
+  ]);
+
+  let rundownText = "08.00 - Presensi Kehadiran Peserta\n09.00 - Pembukaan & Laporan Kuorum\n09.30 - Penyampaian LPJ Pengurus & Pengawas\n11.00 - Tanya Jawab & Pengesahan\n12.00 - Pengundian Doorprize RAT";
+
+  if (cfgRes.status === "fulfilled" && cfgRes.value.exists()) {
+    const cfg = cfgRes.value.data();
+    if (cfg.judul) document.getElementById("displayJudulAcara").textContent = cfg.judul;
+    if (cfg.sambutan) document.getElementById("displaySambutan").textContent = cfg.sambutan;
+    if (cfg.rundown) rundownText = cfg.rundown;
+    targetKuorum = Number(cfg.targetKuorum) || 50;
+    regOpen = cfg.regOpen !== false;
+  } else {
+    regOpen = true;
+  }
+
+  updateRegLockIndicators();
+
+  document.getElementById("displayRundownList").innerHTML = rundownText
+    .split("\n").map((l) => l.trim()).filter(Boolean)
+    .map((line) => `<div class="rundown-row"><strong style="color:#16a34a;">&#9679;</strong><span>${escapeHtml(line)}</span></div>`)
+    .join("");
+
+  if (statRes.status === "fulfilled" && statRes.value.exists()) {
+    const st = statRes.value.data();
+    document.getElementById("donutRegVal").textContent = `${st.terdaftarRegCount || 0} Orang`;
+    document.getElementById("donutMateriVal").textContent = `${st.materiCount || 0} File`;
+    document.getElementById("donutWinnerVal").textContent = `${st.winnerCount || 0} Orang`;
+    document.getElementById("kpiMateriCount").textContent = `${st.materiCount || 0} Dokumen`;
+    document.getElementById("kpiQaCount").textContent = `${st.qaCount || 0} Aspirasi`;
+  }
+
+  slides = [];
+  if (galRes.status === "fulfilled" && !galRes.value.empty) {
+    galRes.value.forEach((d) => slides.push({ id: d.id, ...d.data() }));
+    slides.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  if (slides.length > 0) {
+    document.getElementById("btnPrevSlide").classList.toggle("hidden", slides.length <= 1);
+    document.getElementById("btnNextSlide").classList.toggle("hidden", slides.length <= 1);
+
+    document.getElementById("slidesTrack").innerHTML = slides.map((s, idx) => `
+      <div class="slide-item ${idx === 0 ? "active" : ""}">
+        <img src="${escapeHtml(s.imageUrl)}" alt="Foto RAT ${idx + 1}" />
+        ${s.caption ? `<div class="slide-caption">${escapeHtml(s.caption)}</div>` : ""}
+      </div>
+    `).join("");
+
+    document.getElementById("slideDots").innerHTML = slides.map((_, idx) => `
+      <button type="button" class="slide-dot ${idx === 0 ? "active" : ""}" onclick="goToSlide(${idx})"></button>
+    `).join("");
+
+    currentSlide = 0;
+    startAutoSlide();
+  }
+}
+
+function updateRegLockIndicators() {
+  const sideIcon = document.getElementById("sideRegIcon");
+  const sideLabel = document.getElementById("sideRegLabel");
+  const cardStatus = document.getElementById("regCardStatusLabel");
+  const cardSub = document.getElementById("regCardSubLabel");
+  const cardBtn = document.getElementById("btnCardRegAction");
+  const regBadge = document.getElementById("regStatusBadge");
+
+  if (regOpen) {
+    sideIcon.textContent = "📝";
+    sideLabel.textContent = "Pendaftaran RAT";
+    cardStatus.textContent = "Pendaftaran RAT Dibuka";
+    cardSub.textContent = "Daftar Hadir / Perwakilan Kuasa";
+    cardBtn.innerHTML = "&#128221; Isi Pendaftaran RAT";
+    cardBtn.className = "btn-gold-cta";
+    regBadge.textContent = "Sesi Pendaftaran Dibuka";
+    regBadge.className = "badge badge-success";
+  } else {
+    sideIcon.textContent = "🔒";
+    sideLabel.textContent = "Pendaftaran (Tutup)";
+    cardStatus.textContent = "🔒 Pendaftaran RAT Ditutup";
+    cardSub.textContent = "Sesi pendaftaran dikunci oleh panitia";
+    cardBtn.innerHTML = "&#128274; Sesi Pendaftaran Ditutup";
+    cardBtn.className = "btn btn-secondary w-100";
+    regBadge.textContent = "🔒 Sesi Pendaftaran Ditutup";
+    regBadge.className = "badge badge-warning";
+  }
+  document.getElementById("regClosedAlert")?.classList.toggle("hidden", regOpen);
+  renderRegistrasiByAuthState();
+}
+
+// ==================== 2. PENDAFTARAN RAT (HEMAT READ) ====================
+async function loadRegConfig() {
+  const snap = await getDoc(doc(db, "config", "rat"));
+  regOpen = !(snap.exists() && snap.data().regOpen === false);
+  updateRegLockIndicators();
+}
+
+function showRegMessage(msg, isError = false) {
+  const el = document.getElementById("regMessage");
+  el.textContent = msg;
+  el.className = isError ? "text-danger mt-1" : "text-success mt-1";
+}
+
+async function renderRegistrasiByAuthState() {
+  const gateBox = document.getElementById("regLoginGateBox");
+  const verifyBox = document.getElementById("verifyBox");
+  const summaryCard = document.getElementById("mySummaryCard");
+  if (!gateBox || !verifyBox) return;
+
+  if (!regOpen) {
+    gateBox.classList.add("hidden");
+    verifyBox.classList.add("hidden");
+    summaryCard?.classList.add("hidden");
+    return;
+  }
+
+  const loggedMem = getLoggedMember();
+  if (!loggedMem) {
+    gateBox.classList.remove("hidden");
+    verifyBox.classList.add("hidden");
+    summaryCard?.classList.add("hidden");
+    return;
+  }
+
+  gateBox.classList.add("hidden");
+  await loadLoggedMemberRegistration(loggedMem.nik);
+}
+
+async function loadLoggedMemberRegistration(nik) {
+  const snap = await getDoc(doc(db, "members", nik));
+  document.getElementById("verifyBox").classList.remove("hidden");
+  document.getElementById("regMessage").textContent = "";
+  document.getElementById("hadirSelectionBox").classList.add("hidden");
+  document.getElementById("proxySelectionBox").classList.add("hidden");
+  document.getElementById("selectedWakilBox").classList.add("hidden");
+  document.getElementById("hasilCariWakil").innerHTML = "";
+  document.getElementById("verOverLimitAlert").classList.add("hidden");
+  selectedWakil = null;
+
+  if (!snap.exists()) {
+    verifiedMember = null;
+    document.getElementById("verNama").textContent = "TIDAK DITEMUKAN";
+    document.getElementById("actionButtonsGroup").classList.add("hidden");
+    showRegMessage("Data anggota tidak ditemukan dalam database aktif.", true);
+    return;
+  }
+
+  verifiedMember = snap.data();
+  const status = verifiedMember.status || "";
+  const heldProxiesObj = verifiedMember.mewakiliList || {};
+  const heldProxies = Object.values(heldProxiesObj);
+
+  document.getElementById("verNik").textContent = verifiedMember.nik;
+  document.getElementById("verNama").textContent = verifiedMember.nama;
+  document.getElementById("verDivisi").textContent = verifiedMember.divisi || "-";
+
+  const statusBadge = document.getElementById("verStatusBadge");
+  const detailRow = document.getElementById("verDetailRow");
+  const detailText = document.getElementById("verDetailText");
+
+  if (heldProxies.length > 10) {
+    const overAlert = document.getElementById("verOverLimitAlert");
+    overAlert.classList.remove("hidden");
+    overAlert.innerHTML = `⚠️ <strong>OVER LIMIT KUASA:</strong> Anda mewakili <strong>${heldProxies.length} orang</strong> (&gt;10). Harap lapor panitia.`;
+  }
+
+  if (status === "hadir") {
+    statusBadge.textContent = "✓ Sudah Daftar HADIR RAT";
+    statusBadge.className = "badge badge-success";
+    detailRow.classList.remove("hidden");
+    detailText.innerHTML = `Terdaftar hadir sendiri &bull; No. HP: <strong>${escapeHtml(verifiedMember.noHp || "-")}</strong> &bull; CDT: <strong>${escapeHtml(verifiedMember.isCdt || "-")}</strong>`;
+    document.getElementById("actionButtonsGroup").classList.add("hidden");
+    renderMySummary(verifiedMember, heldProxies);
+    showRegMessage("Pendaftaran RAT Anda sudah tercatat.");
+    return;
+  }
+
+  if (status === "mewakilkan") {
+    statusBadge.textContent = "🤝 Sudah Tercatat DIWAKILKAN";
+    statusBadge.className = "badge badge-gold";
+    detailRow.classList.remove("hidden");
+    const w = verifiedMember.diwakiliOleh || {};
+    detailText.innerHTML = `Tidak hadir &bull; Diwakili oleh <strong>${escapeHtml(w.nama || "-")} (${escapeHtml(w.nik || "-")})</strong>`;
+    document.getElementById("actionButtonsGroup").classList.add("hidden");
+    renderMySummary(verifiedMember, heldProxies);
+    showRegMessage("Status perwakilan Anda sudah tercatat.");
+    return;
+  }
+
+  statusBadge.textContent = "Belum Mendaftar RAT";
+  statusBadge.className = "badge badge-primary";
+  detailRow.classList.add("hidden");
+  document.getElementById("actionButtonsGroup").classList.remove("hidden");
+}
+
+document.getElementById("btnPilihHadir")?.addEventListener("click", () => {
+  if (!verifiedMember) return;
+  document.getElementById("proxySelectionBox").classList.add("hidden");
+  document.getElementById("hadirSelectionBox").classList.remove("hidden");
+  document.getElementById("inputHadirNoHp").value = verifiedMember.noHp || "";
+  document.getElementById("selectHadirCdt").value = verifiedMember.isCdt || "";
+  document.getElementById("inputHadirNoHp").focus();
+});
+
+document.getElementById("btnBatalHadir")?.addEventListener("click", () => {
+  document.getElementById("hadirSelectionBox").classList.add("hidden");
+});
+
+document.getElementById("btnConfirmHadir")?.addEventListener("click", async () => {
+  if (!verifiedMember) return;
+  const cleanNoHp = document.getElementById("inputHadirNoHp").value.trim().replace(/[\s\-()]/g, "");
+  const isCdt = document.getElementById("selectHadirCdt").value;
+
+  if (!cleanNoHp || !/^\+?\d{9,15}$/.test(cleanNoHp)) {
+    return showRegMessage("Masukkan Nomor HP / WhatsApp yang valid (9–15 digit).", true);
+  }
+  if (!isCdt) return showRegMessage("Pilih status CDT terlebih dahulu.", true);
+
+  const btn = document.getElementById("btnConfirmHadir");
+  btn.disabled = true;
+
+  try {
+    const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    await updateDoc(doc(db, "members", verifiedMember.nik), {
+      status: "hadir",
+      noHp: cleanNoHp,
+      isCdt,
+      waktuDaftar,
+      hadir: false,
+      checkedIn: false
+    });
+    await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
+
+    await loadLoggedMemberRegistration(verifiedMember.nik);
+    showRegMessage("✓ Pendaftaran RAT berhasil disimpan!");
+  } catch (err) {
+    showRegMessage("Gagal menyimpan: " + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("btnPilihTidakHadir")?.addEventListener("click", () => {
+  if (!verifiedMember) return;
+  document.getElementById("hadirSelectionBox").classList.add("hidden");
+  document.getElementById("proxySelectionBox").classList.remove("hidden");
+  document.getElementById("inputCariWakil").focus();
+});
+
+document.getElementById("btnCariWakil")?.addEventListener("click", cariWakilAction);
+document.getElementById("inputCariWakil")?.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); cariWakilAction(); }
+});
+
+// Cari wakil HEMAT READ: langsung getDoc by NIK
+async function cariWakilAction() {
+  const raw = document.getElementById("inputCariWakil").value.trim();
+  const resBox = document.getElementById("hasilCariWakil");
+  const targetNik = normalizeNik(raw);
+
+  if (targetNik.length < 4) {
+    resBox.innerHTML = `<p class="small text-danger">Masukkan NIK 6 digit anggota wakil.</p>`;
+    return;
+  }
+  if (targetNik === verifiedMember.nik) {
+    resBox.innerHTML = `<p class="small text-danger">Tidak dapat mewakili diri sendiri.</p>`;
+    return;
+  }
+
+  resBox.innerHTML = `<p class="small muted">Mencari NIK ${escapeHtml(targetNik)}...</p>`;
+  const snap = await getDoc(doc(db, "members", targetNik));
+
+  if (!snap.exists()) {
+    resBox.innerHTML = `<p class="small text-danger">Anggota dengan NIK ${escapeHtml(targetNik)} tidak ditemukan.</p>`;
+    return;
+  }
+
+  const m = snap.data();
+  const countHeld = Object.keys(m.mewakiliList || {}).length;
+  selectedWakil = m;
+
+  resBox.innerHTML = "";
+  document.getElementById("selectedWakilBox").classList.remove("hidden");
+  document.getElementById("selWakilNama").textContent = m.nama;
+  document.getElementById("selWakilNik").textContent = m.nik;
+  document.getElementById("selWakilDivisi").textContent = m.divisi || "-";
+  document.getElementById("selWakilKuota").textContent = `${countHeld + 1}/10 orang`;
+
+  const overWarnEl = document.getElementById("selWakilOverLimitWarn");
+  if (countHeld + 1 > 10) {
+    overWarnEl.classList.remove("hidden");
+    overWarnEl.textContent = `⚠️ Wakil ini akan memegang ${countHeld + 1} kuasa (>10).`;
+  } else {
+    overWarnEl.classList.add("hidden");
+  }
+}
+
+document.getElementById("btnBatalWakil")?.addEventListener("click", () => {
+  selectedWakil = null;
+  document.getElementById("selectedWakilBox").classList.add("hidden");
+});
+
+document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async () => {
+  if (!verifiedMember || !selectedWakil) return alert("Pilih wakil terlebih dahulu.");
+  const btn = document.getElementById("btnConfirmTidakHadir");
+  btn.disabled = true;
+
+  try {
+    const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    await updateDoc(doc(db, "members", verifiedMember.nik), {
+      status: "mewakilkan",
+      waktuDaftar,
+      hadir: false,
+      checkedIn: false,
+      diwakiliOleh: { nik: selectedWakil.nik, nama: selectedWakil.nama, divisi: selectedWakil.divisi || "-" }
+    });
+
+    await updateDoc(doc(db, "members", selectedWakil.nik), {
+      [`mewakiliList.${verifiedMember.nik}`]: {
+        nik: verifiedMember.nik,
+        nama: verifiedMember.nama,
+        divisi: verifiedMember.divisi || "-",
+        waktu: waktuDaftar
+      }
+    });
+
+    await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
+    await loadLoggedMemberRegistration(verifiedMember.nik);
+    showRegMessage(`✓ Berhasil! Kehadiran Anda diwakilkan kepada ${selectedWakil.nama}.`);
+  } catch (err) {
+    showRegMessage("Gagal menyimpan: " + err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function renderMySummary(m, heldProxies = []) {
+  const card = document.getElementById("mySummaryCard");
+  card.classList.remove("hidden");
+  document.getElementById("mySummaryNama").textContent = `${m.nama} (${m.nik})`;
+  const badge = document.getElementById("mySummaryBadge");
+  const info = document.getElementById("mySummaryInfo");
+
+  if (m.status === "hadir") {
+    badge.textContent = "✓ Terdaftar Hadir RAT";
+    badge.className = "badge badge-success";
+    info.textContent = `Divisi: ${m.divisi || "-"} • No. HP: ${m.noHp || "-"} • Wajib scan ID Card saat hari-H.`;
+  } else if (m.status === "mewakilkan") {
+    badge.textContent = "🤝 Diwakilkan";
+    badge.className = "badge badge-gold";
+    info.textContent = `Diwakili oleh: ${m.diwakiliOleh?.nama || "-"} (${m.diwakiliOleh?.nik || "-"})`;
+  }
+
+  const proxyBox = document.getElementById("myProxyListBox");
+  if (heldProxies.length > 0 && m.status !== "mewakilkan") {
+    proxyBox.classList.remove("hidden");
+    document.getElementById("myProxyCount").textContent = heldProxies.length;
+    document.getElementById("myProxyUl").innerHTML = heldProxies.map((p) =>
+      `<li><strong>${escapeHtml(p.nama)}</strong> (${escapeHtml(p.nik)} - ${escapeHtml(p.divisi || "-")})</li>`
+    ).join("");
+  } else {
+    proxyBox.classList.add("hidden");
+  }
+}
+
+// ==================== 3. MATERI RAT ====================
+const CATEGORY_ORDER = ["Tata Tertib RAT", "LPJ Pengurus", "Laporan Pengawas", "RK & RAPB", "Dokumen Lainnya"];
+
+window.loadMaterialsData = async () => {
+  const snap = await getDocs(collection(db, "materials"));
+  allMaterials = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  allMaterials.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  document.getElementById("kpiMateriCount").textContent = `${allMaterials.length} Dokumen`;
+  document.getElementById("donutMateriVal").textContent = `${allMaterials.length} File`;
+  renderMaterials();
+  renderMaterialsAdminTable();
+};
+
+function renderMaterials() {
+  const container = document.getElementById("materiGroupedContainer");
+  if (!allMaterials.length) {
+    container.innerHTML = `<p class="muted">Belum ada dokumen atau materi RAT.</p>`;
+    return;
+  }
+
+  const catsToShow = selectedCategory === "ALL" ? CATEGORY_ORDER : [selectedCategory];
+  let html = "";
+
+  catsToShow.forEach((cat) => {
+    const items = allMaterials.filter((m) => {
+      const mCat = (m.kategori || "Dokumen Lainnya").trim();
+      if (cat === "Dokumen Lainnya") return !["Tata Tertib RAT", "LPJ Pengurus", "Laporan Pengawas", "RK & RAPB"].includes(mCat);
+      return mCat === cat;
+    });
+    if (items.length > 0) {
+      const isTatib = cat === "Tata Tertib RAT";
+      html += `
+        <div style="margin-bottom:22px;">
+          <h4 style="color:#14532d; margin-bottom:10px; font-weight:800;">${isTatib ? "📜 " : ""}${cat} (${items.length})</h4>
+          <div class="materi-grid">
+            ${items.map((item) => `
+              <div class="materi-item" style="${isTatib ? "border-left:4px solid #f59e0b; background:#fffbeb;" : ""}">
+                <div>
+                  <span class="badge ${isTatib ? "badge-gold" : "badge-primary"}">${escapeHtml(item.kategori || "Dokumen Lainnya")}</span>
+                  <h4 class="mt-1">${escapeHtml(item.judul)}</h4>
+                  <p class="small muted mt-1">${escapeHtml(item.deskripsi || "")}</p>
+                </div>
+                <a href="${escapeHtml(item.url || "#")}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">📄 Buka / Unduh Dokumen</a>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+  });
+  container.innerHTML = html || `<p class="muted">Belum ada dokumen pada kategori ini.</p>`;
+}
+
+document.querySelectorAll("#categoryFilterBar button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#categoryFilterBar button").forEach((b) => b.className = "btn btn-sm btn-outline");
+    btn.className = "btn btn-sm btn-primary";
+    selectedCategory = btn.dataset.cat;
+    renderMaterials();
+  });
+});
+
+// ==================== 4. TANYA & JAWAB ====================
+window.loadQaData = async () => {
+  const snap = await getDocs(collection(db, "qa"));
+  allQaItems = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  allQaItems.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  document.getElementById("kpiQaCount").textContent = `${allQaItems.length} Aspirasi`;
+  renderQaList();
+};
+
+document.getElementById("formQa")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btnSubmitQa");
+  const nama = document.getElementById("qaNama").value.trim();
+  const nik = document.getElementById("qaNik").value.trim().toUpperCase();
+  const pertanyaan = document.getElementById("qaText").value.trim();
+  if (!nama || !nik || !pertanyaan) return;
+
+  btn.disabled = true;
+  try {
+    await addDoc(collection(db, "qa"), {
+      nama,
+      nik,
+      pertanyaan,
+      jawaban: "",
+      waktu: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+      createdAt: Date.now()
+    });
+    await setDoc(doc(db, "stats", "summary"), { qaCount: increment(1) }, { merge: true });
+    document.getElementById("qaText").value = "";
+    const fb = document.getElementById("qaFeedback");
+    fb.textContent = "✓ Pertanyaan Anda berhasil dikirim.";
+    fb.className = "text-success mt-1";
+    await loadQaData();
+  } catch (err) {
+    alert("Gagal mengirim pertanyaan: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function renderQaList() {
+  const container = document.getElementById("qaListContainer");
+  if (!container) return;
+  if (!allQaItems.length) {
+    container.innerHTML = `<p class="muted mt-1">Belum ada pertanyaan yang masuk.</p>`;
+    return;
+  }
+  container.innerHTML = allQaItems.map((q) => {
+    const displayNama = isAdminUser ? escapeHtml(q.nama) : escapeHtml(maskText(q.nama, 2));
+    const displayNik = isAdminUser ? escapeHtml(q.nik) : escapeHtml(maskText(q.nik, 2));
+    const hasAnswer = Boolean(q.jawaban && q.jawaban.trim());
+
+    return `
+      <div class="qa-item">
+        <div class="flex-between">
+          <div>
+            <strong>${displayNama}</strong>
+            <span class="small muted"> (NIK: ${displayNik}) &bull; ${escapeHtml(q.waktu || "")}</span>
+          </div>
+          <span class="badge ${hasAnswer ? "badge-success" : "badge-warning"}">${hasAnswer ? "✓ Sudah Dijawab" : "Menunggu Jawaban"}</span>
+        </div>
+        <p class="mt-1" style="font-size:0.96rem;">${escapeHtml(q.pertanyaan)}</p>
+        ${hasAnswer ? `<div class="qa-answer"><strong>Jawaban Pengurus:</strong><br/><span>${escapeHtml(q.jawaban)}</span></div>` : ""}
+        ${isAdminUser ? `
+          <div style="margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+            <div class="input-row mt-1">
+              <input type="text" id="ansInput_${q.id}" class="form-control" value="${escapeHtml(q.jawaban || "")}" placeholder="Ketik jawaban pengurus..." />
+              <button type="button" class="btn btn-success btn-sm" onclick="saveQaAnswer('${q.id}')">Simpan</button>
+              <button type="button" class="btn btn-danger btn-sm" onclick="deleteQaItem('${q.id}')">Hapus</button>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+window.saveQaAnswer = async (id) => {
+  const input = document.getElementById(`ansInput_${id}`);
+  if (!input) return;
+  await updateDoc(doc(db, "qa", id), { jawaban: input.value.trim() });
+  alert("✓ Jawaban disimpan!");
+  await loadQaData();
+};
+
+window.deleteQaItem = async (id) => {
+  if (!confirm("Hapus pertanyaan ini?")) return;
+  await deleteDoc(doc(db, "qa", id));
+  await setDoc(doc(db, "stats", "summary"), { qaCount: increment(-1) }, { merge: true });
+  await loadQaData();
+};
+
+// ==================== 5. DOORPRIZE (ONSNAPSHOT HANYA DI 1 DOKUMEN liveState) ====================
+let localRollTimer = null;
+
+function initDoorprizeView() {
+  loadPublicWinners();
+  if (isAdminUser) loadDoorprizeAdmin();
+
+  if (doorprizeListenerUnsub) return;
+  doorprizeListenerUnsub = onSnapshot(doc(db, "doorprize", "liveState"), (snap) => {
+    if (!snap.exists()) return;
+    const st = snap.data();
+
+    document.getElementById("liveBatchBadge").textContent = st.batch || "STANDBY";
+    document.getElementById("livePrizeName").textContent = st.hadiah || "Doorprize RAT Koperasi Konsumen Usaha Bersama SAI";
+
+    const imgEl = document.getElementById("livePrizeImg");
+    if (st.gambar) {
+      imgEl.src = st.gambar;
+      imgEl.classList.remove("hidden");
+    } else {
+      imgEl.classList.add("hidden");
+    }
+
+    if (localRollTimer) {
+      clearInterval(localRollTimer);
+      localRollTimer = null;
+    }
+
+    const singleStage = document.getElementById("liveSingleStage");
+    const batchGrid = document.getElementById("liveBatchWinnersList");
+
+    if (st.status === "rolling") {
+      singleStage.classList.remove("hidden");
+      batchGrid.classList.add("hidden");
+      localRollTimer = setInterval(() => {
+        document.getElementById("liveRollNik").textContent = Math.floor(100000 + Math.random() * 900000);
+        document.getElementById("liveRollNama").textContent = `MENGACAK ${st.totalBatchQty || ""} PEMENANG...`;
+        document.getElementById("liveRollDivisi").textContent = "Harap tunggu sebentar...";
+      }, 90);
+    } else if (st.status === "batch_winners" && Array.isArray(st.winners) && st.winners.length > 0) {
+      singleStage.classList.add("hidden");
+      batchGrid.classList.remove("hidden");
+      batchGrid.innerHTML = st.winners.map((w, i) => `
+        <div class="batch-winner-card">
+          <div class="flex-between">
+            <span class="badge badge-primary">#${i + 1} &bull; ${escapeHtml(w.nik)}</span>
+            <span class="small fw-bold" style="color:#92400e;">${escapeHtml(w.hadiah)}</span>
+          </div>
+          <div class="fw-bold mt-1" style="font-size:1rem;">${escapeHtml(w.nama)}</div>
+          <div class="small muted">${escapeHtml(w.divisi || "-")}</div>
+        </div>
+      `).join("");
+    } else {
+      singleStage.classList.remove("hidden");
+      batchGrid.classList.add("hidden");
+      document.getElementById("liveRollNik").textContent = st.nik || "------";
+      document.getElementById("liveRollNama").textContent = st.nama || "SEDANG MENUNGGU UNDIAN";
+      document.getElementById("liveRollDivisi").textContent = st.divisi || "Harap tunggu panitia memulai sesi pengundian";
+    }
+  });
+}
+
+window.loadPublicWinners = async () => {
+  const snap = await getDocs(collection(db, "doorprize_winners"));
+  winnersList = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  renderDoorprizeWinnersTable();
+};
+
+function renderDoorprizeWinnersTable() {
+  const tbody = document.getElementById("publicWinnersBody");
+  if (!tbody) return;
+  const q = (document.getElementById("searchWinnersDoorprize")?.value || "").trim().toLowerCase();
+
+  const filtered = winnersList.filter((w) =>
+    !q ||
+    String(w.nik || "").toLowerCase().includes(q) ||
+    String(w.nama || "").toLowerCase().includes(q) ||
+    String(w.batch || "").toLowerCase().includes(q) ||
+    String(w.hadiah || "").toLowerCase().includes(q)
+  );
+
+  const claimedCount = winnersList.filter((w) => w.claimed).length;
+  const badge = document.getElementById("claimedProgressBadge");
+  if (badge) badge.textContent = `${claimedCount} / ${winnersList.length} Sudah Diambil`;
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="${isAdminUser ? 8 : 7}" class="text-center muted">Belum ada pemenang doorprize.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.map((w, idx) => `
+    <tr class="${w.claimed ? "row-claimed" : ""}">
+      <td>${idx + 1}</td>
+      <td><strong>${escapeHtml(w.nik)}</strong></td>
+      <td>${escapeHtml(w.nama)}</td>
+      <td>${escapeHtml(w.divisi || "-")}</td>
+      <td><span class="badge badge-primary">${escapeHtml(w.batch || "")}</span> <strong>${escapeHtml(w.hadiah)}</strong></td>
+      <td>${w.gambar ? `<img src="${escapeHtml(w.gambar)}" class="winner-thumb" alt="Hadiah" />` : "-"}</td>
+      <td>${w.claimed ? `<span class="badge badge-success">✅ Sudah Diambil</span>` : `<span class="badge badge-warning">⏳ Menunggu Ambil</span>`}</td>
+      ${isAdminUser ? `
+        <td>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${!w.claimed
+              ? `<button type="button" class="btn btn-sm btn-success" onclick="markWinnerClaimed('${w.id}')">✅ Verifikasi</button>`
+              : `<button type="button" class="btn btn-sm btn-outline" onclick="unclaimWinner('${w.id}')">Batal</button>`}
+            <button type="button" class="btn btn-sm btn-danger" onclick="forfeitWinnerById('${w.id}')">Gugurkan</button>
+          </div>
+        </td>` : ""}
+    </tr>
+  `).join("");
+}
+
+document.getElementById("searchWinnersDoorprize")?.addEventListener("input", renderDoorprizeWinnersTable);
+
+document.getElementById("btnStandbyDraw")?.addEventListener("click", async () => {
+  if (!isAdminUser) return;
+  await setDoc(doc(db, "doorprize", "liveState"), {
+    status: "standby",
+    batch: "STANDBY",
+    hadiah: "Doorprize RAT Koperasi Konsumen Usaha Bersama SAI",
+    gambar: "",
+    nik: "------",
+    nama: "SEDANG MENUNGGU UNDIAN",
+    divisi: "Harap tunggu panitia memulai sesi pengundian berikutnya",
+    winners: []
+  });
+});
+
+// ==================== 6. PRESENSI & BINGKISAN (ADMIN ONLY) ====================
+function analyzeProxyChains(membersMap) {
+  const finalHolderOf = {};
+  const proxiesHeldBy = {};
+  Object.values(membersMap).forEach((m) => {
+    if (m.status === "mewakilkan" && m.diwakiliOleh?.nik) {
+      const visited = new Set([m.nik]);
+      const path = [m.nik];
+      let currNik = m.diwakiliOleh.nik;
+      while (currNik) {
+        if (visited.has(currNik)) break;
+        visited.add(currNik);
+        path.push(currNik);
+        const target = membersMap[currNik];
+        if (!target) break;
+        if (target.status === "mewakilkan" && target.diwakiliOleh?.nik) {
+          currNik = target.diwakiliOleh.nik;
+        } else {
+          finalHolderOf[m.nik] = { holderNik: currNik, holderMember: target, path, broken: false };
+          if (!proxiesHeldBy[currNik]) proxiesHeldBy[currNik] = [];
+          proxiesHeldBy[currNik].push({ delegator: m, path });
+          break;
+        }
+      }
+    }
+  });
+  return { finalHolderOf, proxiesHeldBy };
+}
+
+window.loadPresensiData = async () => {
+  const [cfgSnap, memSnap] = await Promise.all([
+    getDoc(doc(db, "config", "rat")),
+    getDocs(collection(db, "members"))
+  ]);
+  if (cfgSnap.exists() && cfgSnap.data().targetKuorum) {
+    targetKuorum = Number(cfgSnap.data().targetKuorum) || 50;
+  }
+
+  const membersMap = {};
+  memSnap.forEach((d) => { membersMap[d.id] = d.data(); });
+  allPresensiMembers = Object.values(membersMap);
+  computedProxyAnalysis = analyzeProxyChains(membersMap);
+
+  const total = allPresensiMembers.length;
+  const daftarHadirCount = allPresensiMembers.filter((m) => m.status === "hadir").length;
+  const diwakilkanCount = allPresensiMembers.filter((m) => m.status === "mewakilkan").length;
+  const totalTerdaftarReg = daftarHadirCount + diwakilkanCount;
+  const hadirFisikCount = allPresensiMembers.filter((m) => m.status === "hadir" && (m.checkedIn || m.hadir)).length;
+
+  let kuasaSahCount = 0;
+  allPresensiMembers.forEach((m) => {
+    if (m.status === "mewakilkan") {
+      const info = computedProxyAnalysis.finalHolderOf[m.nik];
+      if (info && info.holderMember?.status === "hadir" && (info.holderMember.checkedIn || info.holderMember.hadir)) {
+        kuasaSahCount++;
+      }
+    }
+  });
+
+  const totalSuara = hadirFisikCount + kuasaSahCount;
+  const persen = total > 0 ? ((totalSuara / total) * 100).toFixed(1) : 0;
+
+  await setDoc(doc(db, "stats", "summary"), {
+    totalCount: total,
+    terdaftarRegCount: totalTerdaftarReg,
+    hadirFisikCount,
+    kuasaSahCount,
+    hadirCount: totalSuara
+  }, { merge: true });
+
+  document.getElementById("statTotal").textContent = total;
+  document.getElementById("statTerdaftarReg").textContent = totalTerdaftarReg;
+  document.getElementById("statSubRegDetail").textContent = `${daftarHadirCount} Daftar Hadir • ${diwakilkanCount} Kuasa`;
+  document.getElementById("statHadirFisik").textContent = hadirFisikCount;
+  document.getElementById("statKuorumTotal").textContent = `${totalSuara} (${persen}%)`;
+  document.getElementById("statKuorumDetail").textContent = `${hadirFisikCount} Fisik + ${kuasaSahCount} Kuasa Sah`;
+
+  const bar = document.getElementById("kuorumBar");
+  bar.style.width = `${Math.min(persen, 100)}%`;
+  bar.textContent = `${persen}% (${totalSuara}/${total})`;
+
+  const statusText = document.getElementById("kuorumStatusText");
+  statusText.textContent = Number(persen) >= targetKuorum
+    ? `✅ KUORUM SAH TERCAPAI (${persen}% dari target ${targetKuorum}%)`
+    : `⏳ Belum Kuorum — Target minimal ${targetKuorum}% (Saat ini: ${persen}%)`;
+  statusText.className = Number(persen) >= targetKuorum ? "text-center mt-1 text-success" : "text-center mt-1 text-danger";
+
+  renderProxySummary(membersMap);
+  renderPresensiTable(membersMap);
+};
+
+async function processCheckInHariH() {
+  const inputEl = document.getElementById("inputCheckInNik");
+  const fb = document.getElementById("checkInFeedbackBox");
+  const nik = normalizeNik(inputEl.value);
+  if (!nik) return;
+  inputEl.value = "";
+  inputEl.focus();
+
+  const snap = await getDoc(doc(db, "members", nik));
+  if (!snap.exists()) {
+    fb.innerHTML = `<div class="alert-danger-note">❌ NIK <u>${escapeHtml(nik)}</u> tidak terdaftar.</div>`;
+    return;
+  }
+  const m = snap.data();
+  if (m.status !== "hadir") {
+    fb.innerHTML = `<div class="alert-danger-note">❌ <strong>${escapeHtml(m.nama)}</strong> belum mendaftar Hadir di Tahap 1 (status: ${escapeHtml(m.status || "Belum Daftar")}).</div>`;
+    return;
+  }
+  if (m.checkedIn || m.hadir) {
+    fb.innerHTML = `<div style="background:#fef3c7; border:1px solid #f59e0b; padding:12px; border-radius:10px;">ℹ️ Sudah presensi sebelumnya pukul ${escapeHtml(m.waktuHadir || "-")}.</div>`;
+    return;
+  }
+
+  const waktuHadir = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  await updateDoc(doc(db, "members", nik), { checkedIn: true, hadir: true, waktuHadir });
+  fb.innerHTML = `<div style="background:#dcfce7; border:2px solid #16a34a; padding:12px; border-radius:10px;">✅ PRESENSI SAH: <strong>${escapeHtml(m.nama)} (${escapeHtml(m.nik)})</strong> pukul ${waktuHadir}</div>`;
+  await loadPresensiData();
+}
+
+document.getElementById("btnProcessCheckIn")?.addEventListener("click", processCheckInHariH);
+document.getElementById("inputCheckInNik")?.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); processCheckInHariH(); }
+});
+
+function renderProxySummary(membersMap) {
+  const tbody = document.getElementById("proxySummaryBody");
+  const { proxiesHeldBy } = computedProxyAnalysis || analyzeProxyChains(membersMap);
+  const entries = Object.entries(proxiesHeldBy).map(([holderNik, items]) => ({
+    holderNik,
+    holder: membersMap[holderNik] || { nik: holderNik, nama: "Tidak Ditemukan", divisi: "-" },
+    items
+  })).sort((a, b) => b.items.length - a.items.length);
+
+  document.getElementById("totalWakilBadge").textContent = `${entries.length} Pemegang Kuasa`;
+  const over = entries.filter((e) => e.items.length > 10);
+  const overBadge = document.getElementById("overLimitCountBadge");
+  overBadge.classList.toggle("hidden", over.length === 0);
+  overBadge.textContent = `⚠️ ${over.length} Over Limit (>10)`;
+
+  if (!entries.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center muted">Belum ada anggota yang diwakilkan.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = entries.map(({ holderNik, holder, items }) => {
+    const isCheckedIn = holder.status === "hadir" && (holder.checkedIn || holder.hadir);
+    const isOver = items.length > 10;
+    return `
+      <tr class="${isOver ? "row-overlimit" : ""}">
+        <td><strong>${escapeHtml(holderNik)}</strong></td>
+        <td><strong>${escapeHtml(holder.nama)}</strong><br/><span class="small muted">${escapeHtml(holder.divisi || "-")}</span></td>
+        <td>${isCheckedIn ? `<span class="badge badge-success">✅ Sudah Presensi</span>` : `<span class="badge badge-warning">⏳ Belum Presensi</span>`}</td>
+        <td><span class="badge ${isOver ? "badge-danger" : "badge-primary"}">${items.length} / 10 Orang</span></td>
+        <td class="small">${items.map((it) => `${escapeHtml(it.delegator.nama)} (${escapeHtml(it.delegator.nik)})`).join(", ")}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderPresensiTable() {
+  const q = (document.getElementById("searchPresensi")?.value || "").trim().toLowerCase();
+  const filter = document.getElementById("filterStatus")?.value || "all";
+  const tbody = document.getElementById("presensiTableBody");
+  const filtered = allPresensiMembers.filter((m) => {
+    const isCheckedIn = m.status === "hadir" && (m.checkedIn || m.hadir);
+    const key = isCheckedIn ? "checked_in" : (m.status === "hadir" ? "daftar_hadir_belum_checkin" : (m.status === "mewakilkan" ? "mewakilkan" : "belum_daftar"));
+    return (filter === "all" || key === filter) && (!q || m.nik.toLowerCase().includes(q) || m.nama.toLowerCase().includes(q) || (m.divisi || "").toLowerCase().includes(q));
+  });
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center muted">Tidak ada data.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered.slice(0, 150).map((m) => {
+    const isCheckedIn = m.status === "hadir" && (m.checkedIn || m.hadir);
+    return `
+      <tr class="${isCheckedIn ? "row-claimed" : ""}">
+        <td><strong>${escapeHtml(m.nik)}</strong></td>
+        <td>${escapeHtml(m.nama)}</td>
+        <td>${escapeHtml(m.divisi || "-")}</td>
+        <td class="small">${escapeHtml(m.noHp || "-")}</td>
+        <td>${m.status === "hadir" ? `<span class="badge badge-primary">Daftar Hadir</span>` : (m.status === "mewakilkan" ? `<span class="badge badge-gold">Diwakilkan</span>` : `<span class="badge badge-warning">Belum Daftar</span>`)}</td>
+        <td>${isCheckedIn ? `<span class="badge badge-success">✅ ${escapeHtml(m.waktuHadir || "")}</span>` : "-"}</td>
+        <td class="small">${m.status === "mewakilkan" ? `Wakil: ${escapeHtml(m.diwakiliOleh?.nama || "-")}` : "-"}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+document.getElementById("searchPresensi")?.addEventListener("input", renderPresensiTable);
+document.getElementById("filterStatus")?.addEventListener("change", renderPresensiTable);
+
+// ==================== 7. BINGKISAN (ADMIN ONLY) ====================
+window.loadBingkisanData = async () => {
+  const q = query(collection(db, "members"), where("checkedIn", "==", true));
+  const snap = await getDocs(q);
+  bingkisanEligibleMembers = snap.docs.map((d) => d.data());
+  const taken = bingkisanEligibleMembers.filter((m) => m.bingkisanTaken).length;
+  document.getElementById("statBingkisanEligible").textContent = bingkisanEligibleMembers.length;
+  document.getElementById("statBingkisanTaken").textContent = taken;
+  document.getElementById("statBingkisanRemaining").textContent = Math.max(0, bingkisanEligibleMembers.length - taken);
+  renderBingkisanTable();
+};
+
+function renderBingkisanTable() {
+  const tbody = document.getElementById("bingkisanTableBody");
+  const filter = document.getElementById("filterBingkisanStatus")?.value || "all";
+  const q = (document.getElementById("searchBingkisan")?.value || "").trim().toLowerCase();
+  const filtered = bingkisanEligibleMembers.filter((m) => {
+    const taken = m.bingkisanTaken === true;
+    return (filter === "all" || (filter === "sudah" ? taken : !taken)) && (!q || m.nik.toLowerCase().includes(q) || m.nama.toLowerCase().includes(q));
+  });
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center muted">Tidak ada data.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered.map((m, i) => `
+    <tr class="${m.bingkisanTaken ? "row-claimed" : ""}">
+      <td>${i + 1}</td>
+      <td><strong>${escapeHtml(m.nik)}</strong></td>
+      <td>${escapeHtml(m.nama)}</td>
+      <td>${escapeHtml(m.divisi || "-")}</td>
+      <td>${escapeHtml(m.waktuHadir || "-")}</td>
+      <td>${m.bingkisanTaken ? `<span class="badge badge-success">✅ Sudah Diambil</span>` : `<span class="badge badge-warning">⏳ Belum</span>`}</td>
+      <td>${!m.bingkisanTaken ? `<button type="button" class="btn btn-sm btn-success" onclick="markBingkisanTakenManual('${escapeHtml(m.nik)}')">Tandai Ambil</button>` : `<button type="button" class="btn btn-sm btn-outline" onclick="unmarkBingkisanTaken('${escapeHtml(m.nik)}')">Batal</button>`}</td>
+    </tr>
+  `).join("");
+}
+
+async function processScanBingkisan() {
+  const inputEl = document.getElementById("inputScanBingkisanNik");
+  const fb = document.getElementById("bingkisanFeedbackBox");
+  const nik = normalizeNik(inputEl.value);
+  if (!nik) return;
+  inputEl.value = "";
+  inputEl.focus();
+
+  const snap = await getDoc(doc(db, "members", nik));
+  if (!snap.exists() || !snap.data().checkedIn) {
+    fb.innerHTML = `<div class="alert-danger-note">❌ NIK ${escapeHtml(nik)} belum Presensi Hari-H / tidak terdaftar.</div>`;
+    return;
+  }
+  const m = snap.data();
+  if (m.bingkisanTaken) {
+    fb.innerHTML = `<div style="background:#fef3c7; border:1px solid #f59e0b; padding:12px; border-radius:10px;">⚠️ Bingkisan untuk <strong>${escapeHtml(m.nama)}</strong> SUDAH diambil pukul ${escapeHtml(m.waktuBingkisan || "-")}.</div>`;
+    return;
+  }
+  const waktuBingkisan = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  await updateDoc(doc(db, "members", nik), { bingkisanTaken: true, waktuBingkisan });
+  fb.innerHTML = `<div style="background:#dcfce7; border:2px solid #16a34a; padding:12px; border-radius:10px;">✅ Bingkisan dicatat untuk <strong>${escapeHtml(m.nama)} (${escapeHtml(m.nik)})</strong> pukul ${waktuBingkisan}.</div>`;
+  await loadBingkisanData();
+}
+
+document.getElementById("btnProcessBingkisan")?.addEventListener("click", processScanBingkisan);
+document.getElementById("inputScanBingkisanNik")?.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); processScanBingkisan(); }
+});
+window.markBingkisanTakenManual = async (nik) => {
+  await updateDoc(doc(db, "members", nik), {
+    bingkisanTaken: true,
+    waktuBingkisan: new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  });
+  await loadBingkisanData();
+};
+window.unmarkBingkisanTaken = async (nik) => {
+  await updateDoc(doc(db, "members", nik), { bingkisanTaken: false, waktuBingkisan: "" });
+  await loadBingkisanData();
+};
+document.getElementById("filterBingkisanStatus")?.addEventListener("change", renderBingkisanTable);
+document.getElementById("searchBingkisan")?.addEventListener("input", renderBingkisanTable);
+
+// ==================== 8. MANAGEMENT ADMIN ====================
+function loadAllAdminData() {
+  loadGalleryAdmin();
+  loadConfigAdmin();
+  loadMasterStats();
+  loadMembersAccountTable();
+  loadMaterialsData();
+  loadDoorprizeAdmin();
+}
+
+async function loadGalleryAdmin() {
+  const snap = await getDocs(collection(db, "gallery"));
+  const container = document.getElementById("adminGalleryList");
+  if (snap.empty) {
+    container.innerHTML = `<p class="muted small">Belum ada foto galeri.</p>`;
+    return;
+  }
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  container.innerHTML = list.map((s) => `
+    <div class="gallery-thumb-card">
+      <img src="${escapeHtml(s.imageUrl)}" alt="Galeri" />
+      <div class="gallery-thumb-body">
+        <span>${escapeHtml(s.caption || "Tanpa keterangan")}</span>
+        <button type="button" class="btn btn-danger btn-sm" onclick="deletePhoto('${s.id}')">Hapus Foto</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+window.deletePhoto = async (id) => {
+  if (!confirm("Hapus foto ini dari galeri beranda?")) return;
+  await deleteDoc(doc(db, "gallery", id));
+  await loadGalleryAdmin();
+};
+
+document.getElementById("btnUploadGalleryPhoto")?.addEventListener("click", async () => {
+  const fileInput = document.getElementById("admGalleryFile");
+  const file = fileInput.files[0];
+  if (!file) return alert("Pilih file foto terlebih dahulu.");
+  const btn = document.getElementById("btnUploadGalleryPhoto");
+  btn.disabled = true;
+  btn.textContent = "⏳ Mengunggah ke Cloudinary...";
+
+  try {
+    const imageUrl = await uploadToCloudinary(file);
+    const caption = document.getElementById("admGalleryCaption").value.trim();
+    await addDoc(collection(db, "gallery"), { imageUrl, caption, createdAt: Date.now() });
+    fileInput.value = "";
+    document.getElementById("admGalleryCaption").value = "";
+    await loadGalleryAdmin();
+    alert("✓ Foto berhasil diunggah ke Cloudinary & tampil di beranda!");
+  } catch (err) {
+    alert("Gagal unggah foto: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "+ Unggah Foto ke Galeri";
+  }
+});
+
+async function loadConfigAdmin() {
+  const snap = await getDoc(doc(db, "config", "rat"));
+  const cfg = snap.exists() ? snap.data() : {};
+  document.getElementById("admJudulAcara").value = cfg.judul || "Selamat Datang, Anggota Koperasi Konsumen Usaha Bersama SAI!";
+  document.getElementById("admSambutan").value = cfg.sambutan || "Portal Resmi Rapat Anggota Tahunan Koperasi Konsumen Usaha Bersama SAI";
+  document.getElementById("admRundown").value = cfg.rundown || "08.00 - Presensi Kehadiran Peserta\n09.00 - Pembukaan & Laporan Kuorum\n09.30 - Penyampaian LPJ Pengurus & Pengawas\n11.00 - Tanya Jawab & Pengesahan\n12.00 - Pengundian Doorprize RAT";
+  document.getElementById("admTargetKuorum").value = cfg.targetKuorum || 50;
+  document.getElementById("admRegOpen").value = cfg.regOpen === false ? "false" : "true";
+}
+
+document.getElementById("btnSaveHomeConfig")?.addEventListener("click", async () => {
+  const newRegOpen = document.getElementById("admRegOpen").value === "true";
+  await setDoc(doc(db, "config", "rat"), {
+    judul: document.getElementById("admJudulAcara").value.trim(),
+    sambutan: document.getElementById("admSambutan").value.trim(),
+    rundown: document.getElementById("admRundown").value.trim(),
+    targetKuorum: Number(document.getElementById("admTargetKuorum").value) || 50,
+    regOpen: newRegOpen
+  }, { merge: true });
+  regOpen = newRegOpen;
+  updateRegLockIndicators();
+  alert("✓ Pengaturan berhasil disimpan!");
+});
+
+async function loadMasterStats() {
+  const snap = await getDoc(doc(db, "stats", "summary"));
+  const st = snap.exists() ? snap.data() : {};
+  document.getElementById("masterStatsInfo").innerHTML =
+    `Total Terdaftar Master: <span class="text-success">${st.totalCount || 0} Anggota</span> &bull; Hadir Fisik: ${st.hadirFisikCount || 0} &bull; Suara Kuorum: ${st.hadirCount || 0}`;
+}
+
+window.loadMembersAccountTable = async () => {
+  const snap = await getDocs(collection(db, "members"));
+  allAdminAccountsList = snap.docs.map((d) => d.data());
+  renderAdminAkunTable();
+};
+
+function renderAdminAkunTable() {
+  const tbody = document.getElementById("adminAkunTableBody");
+  if (!tbody) return;
+  const q = (document.getElementById("searchAkunAnggota")?.value || "").trim().toLowerCase();
+  const filtered = allAdminAccountsList.filter((m) =>
+    !q || m.nik.toLowerCase().includes(q) || m.nama.toLowerCase().includes(q) || (m.divisi || "").toLowerCase().includes(q) || (m.noHp || "").toLowerCase().includes(q)
+  );
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center muted">Tidak ada data.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = filtered.slice(0, 120).map((m, idx) => {
+    const uname = m.username || m.nik;
+    const pass = m.password || m.kode || m.nik;
+    const isCustom = uname !== m.nik || pass !== m.nik;
+    return `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${escapeHtml(m.nik)}</strong></td>
+        <td>${escapeHtml(m.nama)}</td>
+        <td>${escapeHtml(m.divisi || "-")}</td>
+        <td class="small">${escapeHtml(m.noHp || "-")}</td>
+        <td><code>${escapeHtml(uname)}</code></td>
+        <td><code>${escapeHtml(pass)}</code></td>
+        <td>${isCustom ? `<span class="badge badge-gold">Sudah Diganti</span>` : `<span class="badge badge-primary">Default NIK</span>`}</td>
+        <td><button type="button" class="btn btn-sm btn-accent" onclick="resetSingleMemberAccount('${escapeHtml(m.nik)}')">Reset ke NIK</button></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+document.getElementById("searchAkunAnggota")?.addEventListener("input", renderAdminAkunTable);
+
+window.resetSingleMemberAccount = async (nik) => {
+  if (!confirm(`Reset Username & Password NIK ${nik} kembali ke ${nik}?`)) return;
+  await updateDoc(doc(db, "members", nik), { username: nik, password: nik, kode: nik, isDefaultPass: true });
+  await loadMembersAccountTable();
+  alert(`✓ Akun NIK ${nik} berhasil direset.`);
+};
+
+// Upload Master Anggota (dipecah per 450 dokumen via writeBatch)
+document.getElementById("btnUploadMaster")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btnUploadMaster");
+  const file = document.getElementById("fileMasterExcel").files[0];
+  if (!file) return alert("Pilih file Excel master anggota terlebih dahulu.");
+
+  btn.disabled = true;
+  btn.textContent = "⏳ Memproses Excel...";
+
+  try {
+    const wb = XLSX.read(await file.arrayBuffer());
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
+    const ops = [];
+    rows.forEach((r) => {
+      const clean = {};
+      Object.keys(r).forEach((k) => clean[k.trim().toUpperCase()] = r[k]);
+      const nik = normalizeNik(clean.NIK || clean["NO INDUK"] || clean["NO. INDUK"]);
+      const nama = String(clean.NAMA || clean["NAMA LENGKAP"] || "").trim();
+      const divisi = String(clean.DIVISI || clean.BAGIAN || "UMUM").trim();
+      const noHp = String(clean.NO_HP || clean["NO HP"] || clean.HP || "").trim();
+      if (nik && nama) {
+        ops.push({
+          type: "set",
+          ref: doc(db, "members", nik),
+          data: { nik, nama, divisi, noHp, username: nik, password: nik, kode: nik, isDefaultPass: true, hadir: false, checkedIn: false, status: "" },
+          options: { merge: true }
+        });
+      }
+    });
+
+    if (!ops.length) return alert("Tidak ada baris valid (pastikan header: NIK, NAMA, DIVISI).");
+    btn.textContent = `⏳ Mengunggah ${ops.length} anggota...`;
+    await commitInChunks(ops);
+    await setDoc(doc(db, "stats", "summary"), { totalCount: ops.length }, { merge: true });
+    document.getElementById("fileMasterExcel").value = "";
+    await loadMasterStats();
+    await loadMembersAccountTable();
+    alert(`✓ Berhasil mengunggah ${ops.length} data master anggota!`);
+  } catch (err) {
+    alert("Gagal upload master: " + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Upload Master Anggota";
+  }
+});
+
+// Materi Admin
+function renderMaterialsAdminTable() {
+  const tbody = document.getElementById("adminMateriTableBody");
+  if (!tbody) return;
+  if (!allMaterials.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="text-center muted">Belum ada dokumen.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = allMaterials.map((m) => `
+    <tr>
+      <td><span class="badge badge-primary">${escapeHtml(m.kategori)}</span></td>
+      <td><strong>${escapeHtml(m.judul)}</strong></td>
+      <td><a href="${escapeHtml(m.url)}" target="_blank" rel="noopener">Lihat Link</a></td>
+      <td><button type="button" class="btn btn-danger btn-sm" onclick="deleteMateriAdmin('${m.id}')">Hapus</button></td>
+    </tr>
+  `).join("");
+}
+
+document.getElementById("btnAddMateri")?.addEventListener("click", async () => {
+  const kategori = document.getElementById("matKategori").value;
+  const judul = document.getElementById("matJudul").value.trim();
+  const url = document.getElementById("matUrl").value.trim();
+  const deskripsi = document.getElementById("matDesc").value.trim();
+  if (!judul || !url) return alert("Judul & Tautan wajib diisi.");
+  await addDoc(collection(db, "materials"), { kategori, judul, url, deskripsi, createdAt: Date.now() });
+  await setDoc(doc(db, "stats", "summary"), { materiCount: increment(1) }, { merge: true });
+  document.getElementById("matJudul").value = "";
+  document.getElementById("matUrl").value = "";
+  document.getElementById("matDesc").value = "";
+  await loadMaterialsData();
+  alert("✓ Dokumen berhasil ditambahkan!");
+});
+
+window.deleteMateriAdmin = async (id) => {
+  if (!confirm("Hapus dokumen ini?")) return;
+  await deleteDoc(doc(db, "materials", id));
+  await setDoc(doc(db, "stats", "summary"), { materiCount: increment(-1) }, { merge: true });
+  await loadMaterialsData();
+};
+
+// Doorprize Admin
+async function loadDoorprizeAdmin() {
+  const [pSnap, wSnap] = await Promise.all([
+    getDocs(collection(db, "doorprize_prizes")),
+    getDocs(collection(db, "doorprize_winners"))
+  ]);
+  prizesList = pSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  winnersList = wSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+  const batchesMap = {};
+  prizesList.forEach((p) => {
+    const b = (p.batch || "BATCH 1").trim();
+    if (!batchesMap[b]) batchesMap[b] = { batch: b, items: [], totalQty: 0, totalSisa: 0 };
+    const qty = Number(p.qty) || 0;
+    const won = Number(p.won) || 0;
+    batchesMap[b].items.push({ ...p, sisa: Math.max(0, qty - won) });
+    batchesMap[b].totalQty += qty;
+    batchesMap[b].totalSisa += Math.max(0, qty - won);
+  });
+
+  const batchNames = Object.keys(batchesMap);
+  const sel = document.getElementById("selectDrawBatch");
+  const resetSel = document.getElementById("selectResetBatch");
+  if (sel) {
+    sel.innerHTML = batchNames.length
+      ? batchNames.map((b) => `<option value="${escapeHtml(b)}">${escapeHtml(b)} (Sisa: ${batchesMap[b].totalSisa}/${batchesMap[b].totalQty})</option>`).join("")
+      : `<option value="">-- Belum ada hadiah --</option>`;
+  }
+  if (resetSel) {
+    resetSel.innerHTML = `<option value="none" selected>-- Pilih Reset --</option>` +
+      batchNames.map((b) => `<option value="${escapeHtml(b)}">Reset ${escapeHtml(b)}</option>`).join("") +
+      `<option value="ALL">⚠️ RESET ALL</option>`;
+  }
+
+  const tbody = document.getElementById("adminUploadedPrizesBody");
+  if (tbody) {
+    tbody.innerHTML = prizesList.length
+      ? prizesList.map((p) => `
+          <tr>
+            <td><span class="badge badge-primary">${escapeHtml(p.batch)}</span></td>
+            <td><strong>${escapeHtml(p.hadiah)}</strong></td>
+            <td>${p.qty}</td>
+            <td>${p.won || 0}</td>
+            <td><span class="badge badge-success">${Math.max(0, p.qty - (p.won || 0))}</span></td>
+          </tr>
+        `).join("")
+      : `<tr><td colspan="5" class="text-center muted">Belum ada hadiah.</td></tr>`;
+  }
+  renderDoorprizeWinnersTable();
+}
+
+document.getElementById("btnUploadPrizes")?.addEventListener("click", async () => {
+  const file = document.getElementById("filePrizeExcel").files[0];
+  if (!file) return alert("Pilih file Excel hadiah.");
+  if (!confirm("Upload baru akan menimpa daftar hadiah lama. Lanjutkan?")) return;
+
+  const oldSnap = await getDocs(collection(db, "doorprize_prizes"));
+  const ops = oldSnap.docs.map((d) => ({ type: "delete", ref: d.ref }));
+
+  const wb = XLSX.read(await file.arrayBuffer());
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
+  rows.forEach((r, i) => {
+    const clean = {};
+    Object.keys(r).forEach((k) => clean[k.trim().toUpperCase()] = r[k]);
+    const hadiah = String(clean.HADIAH || "").trim();
+    if (hadiah) {
+      ops.push({
+        type: "set",
+        ref: doc(db, "doorprize_prizes", `p_${i + 1}`),
+        data: { batch: String(clean.BATCH || "BATCH 1").trim(), hadiah, qty: Number(clean.QTY || 1), won: 0, gambar: String(clean.GAMBAR || "").trim() }
+      });
+    }
+  });
+  await commitInChunks(ops);
+  document.getElementById("filePrizeExcel").value = "";
+  await loadDoorprizeAdmin();
+  alert("✓ Daftar hadiah berhasil diunggah!");
+});
+
+document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
+  if (isDrawing || !isAdminUser) return;
+  const selectedBatch = document.getElementById("selectDrawBatch").value;
+  if (!selectedBatch) return alert("Pilih batch hadiah.");
+
+  const prizeSlots = [];
+  prizesList.filter((p) => (p.batch || "BATCH 1").trim() === selectedBatch).forEach((p) => {
+    const sisa = Math.max(0, (Number(p.qty) || 0) - (Number(p.won) || 0));
+    for (let i = 0; i < sisa; i++) prizeSlots.push({ prizeId: p.id, batch: selectedBatch, hadiah: p.hadiah, gambar: p.gambar || "" });
+  });
+  if (!prizeSlots.length) return alert("Hadiah batch ini sudah habis.");
+
+  isDrawing = true;
+  const btn = document.getElementById("btnStartDraw");
+  btn.disabled = true;
+
+  try {
+    const q = query(collection(db, "members"), where("checkedIn", "==", true));
+    const memSnap = await getDocs(q);
+    const wonNiks = new Set(winnersList.map((w) => w.nik));
+    const pool = memSnap.docs.map((d) => d.data()).filter((m) => !wonNiks.has(m.nik));
+    if (!pool.length) return alert("Tidak ada peserta hadir yang belum menang.");
+    if (pool.length < prizeSlots.length) prizeSlots.length = pool.length;
+
+    await setDoc(doc(db, "doorprize", "liveState"), {
+      status: "rolling", batch: selectedBatch, hadiah: `Undian ${selectedBatch}`, totalBatchQty: prizeSlots.length, gambar: prizeSlots[0].gambar || ""
+    });
+    await new Promise((r) => setTimeout(r, 1500));
+
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    const ops = [];
+    const waktu = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+    const winnersOut = [];
+    const prizeInc = {};
+
+    for (let i = 0; i < prizeSlots.length; i++) {
+      const m = pool[i];
+      const s = prizeSlots[i];
+      const rec = { nik: m.nik, nama: m.nama, divisi: m.divisi || "-", batch: s.batch, hadiah: s.hadiah, gambar: s.gambar, prizeId: s.prizeId, claimed: false, claimedTime: "", waktu };
+      winnersOut.push(rec);
+      prizeInc[s.prizeId] = (prizeInc[s.prizeId] || 0) + 1;
+      ops.push({ type: "set", ref: doc(collection(db, "doorprize_winners")), data: rec });
+    }
+    Object.entries(prizeInc).forEach(([pid, inc]) => {
+      ops.push({ type: "update", ref: doc(db, "doorprize_prizes", pid), data: { won: increment(inc) } });
+    });
+    ops.push({
+      type: "set",
+      ref: doc(db, "doorprize", "liveState"),
+      data: { status: "batch_winners", batch: selectedBatch, hadiah: `Pemenang ${selectedBatch} (${winnersOut.length} Orang)`, gambar: prizeSlots[0].gambar || "", winners: winnersOut }
+    });
+    ops.push({
+      type: "set",
+      ref: doc(db, "stats", "summary"),
+      data: { winnerCount: increment(winnersOut.length) },
+      options: { merge: true }
+    });
+
+    await commitInChunks(ops);
+    await loadDoorprizeAdmin();
+  } finally {
+    isDrawing = false;
+    btn.disabled = false;
+  }
+});
+
+// ==================== INISIALISASI AWAL ====================
+syncAuthUI();
+if (!isAnyUserAuthenticated()) {
+  unifiedLoginModal.classList.remove("hidden");
+  setTimeout(() => document.getElementById("unifiedLoginUser")?.focus(), 150);
+}
+loadDashboardData();
