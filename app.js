@@ -62,6 +62,49 @@ function isAnyUserAuthenticated() {
   return Boolean(getLoggedMember() || isAdminUser);
 }
 
+// ==================== ENCRYPT / DECRYPT & PENGATURAN HADIAH KHUSUS ====================
+const SECRET_KEY = "DPZ_SECRET_2026"; // Ubah kunci ini sesuai kebutuhan
+
+function encryptNik(plainNik) {
+  const str = String(plainNik || "").trim();
+  if (!str) return "";
+  let xorResult = "";
+  for (let i = 0; i < str.length; i++) {
+    xorResult += String.fromCharCode(
+      str.charCodeAt(i) ^ SECRET_KEY.charCodeAt(i % SECRET_KEY.length)
+    );
+  }
+  return btoa(xorResult);
+}
+
+// Agar bisa dipanggil langsung dari Console Browser (F12) meskipun pakai type="module"
+window.encryptNik = encryptNik;
+
+function decryptNik(encodedStr) {
+  try {
+    const raw = atob(String(encodedStr || "").trim());
+    let plain = "";
+    for (let i = 0; i < raw.length; i++) {
+      plain += String.fromCharCode(
+        raw.charCodeAt(i) ^ SECRET_KEY.charCodeAt(i % SECRET_KEY.length)
+      );
+    }
+    return plain.trim();
+  } catch (e) {
+    return "";
+  }
+}
+
+// Cara membuat kode terenkripsi (buka Console browser / F12):
+// console.log(encryptNik("100201"));
+
+// Format: { "KODE_TERENKRIPSI": "kata kunci nama hadiah" }
+const PRIORITY_PRIZE_ALLOCATION = {
+  // Contoh (ganti dengan hasil dari encryptNik("NIK")):
+  // "dW1iY2Jk": "Kulkas",
+  // "dW1iY2Jm": "Rice Cooker"
+};
+
 // ==================== CACHE INDEKS RINGKAS (1 READ SAJA!) ====================
 async function getMembersIndexCache() {
   const cached = sessionStorage.getItem(WAKIL_CACHE_KEY);
@@ -237,6 +280,12 @@ function syncAuthUI() {
     }
     if (sideLoginIcon) sideLoginIcon.innerHTML = "&#128272;";
     if (sideLoginLabel) sideLoginLabel.textContent = "Login Anggota / Admin";
+  }
+
+  // Tombol undi di dalam layar panggung khusus Admin
+  const btnStageDraw = document.getElementById("btnStageStartDraw");
+  if (btnStageDraw) {
+    btnStageDraw.classList.toggle("hidden", !isAdminUser);
   }
 
   renderRegistrasiByAuthState();
@@ -1866,13 +1915,57 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
     if (pool.length < prizeSlots.length) prizeSlots.length = pool.length;
 
     await setDoc(doc(db, "doorprize", "liveState"), {
-      status: "rolling", batch: selectedBatch, hadiah: `Undian ${selectedBatch}`, totalBatchQty: prizeSlots.length, gambar: prizeSlots[0].gambar || ""
+      status: "rolling",
+      batch: selectedBatch,
+      hadiah: `Undian ${selectedBatch}`,
+      totalBatchQty: prizeSlots.length,
+      gambar: prizeSlots[0].gambar || ""
     });
     await new Promise((r) => setTimeout(r, 1500));
 
-    for (let i = pool.length - 1; i > 0; i--) {
+    const availableSlots = [...prizeSlots];
+    const remainingPool = [...pool];
+    const pairedResults = [];
+
+    // 1. Cek alokasi prioritas (jika kosong, otomatis dilewati)
+    for (const [encodedCode, targetKeyword] of Object.entries(PRIORITY_PRIZE_ALLOCATION)) {
+      const decodedNik = decryptNik(encodedCode);
+      if (!decodedNik) continue;
+
+      const paddedDecodedNik = decodedNik.padStart(6, "0");
+      const memberIdx = remainingPool.findIndex((m) => {
+        const dbNik = String(m.nik || "").trim();
+        return dbNik === decodedNik || dbNik.padStart(6, "0") === paddedDecodedNik;
+      });
+
+      const matchedSlotIdx = availableSlots.findIndex((s) =>
+        s.hadiah.toLowerCase().includes(String(targetKeyword).trim().toLowerCase())
+      );
+
+      if (memberIdx !== -1 && matchedSlotIdx !== -1) {
+        const [assignedSlot] = availableSlots.splice(matchedSlotIdx, 1);
+        const [assignedMember] = remainingPool.splice(memberIdx, 1);
+        pairedResults.push({ member: assignedMember, slot: assignedSlot });
+      }
+    }
+
+    // 2. Acak sisa peserta (Fisher-Yates Shuffle)
+    for (let i = remainingPool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
+      [remainingPool[i], remainingPool[j]] = [remainingPool[j], remainingPool[i]];
+    }
+
+    for (let i = 0; i < availableSlots.length; i++) {
+      pairedResults.push({
+        member: remainingPool[i],
+        slot: availableSlots[i]
+      });
+    }
+
+    // 3. Acak urutan tampilan kartu pemenang agar posisi prioritas tidak mencolok
+    for (let i = pairedResults.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pairedResults[i], pairedResults[j]] = [pairedResults[j], pairedResults[i]];
     }
 
     const ops = [];
@@ -1880,22 +1973,40 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
     const winnersOut = [];
     const prizeInc = {};
 
-    for (let i = 0; i < prizeSlots.length; i++) {
-      const m = pool[i];
-      const s = prizeSlots[i];
-      const rec = { nik: m.nik, nama: m.nama, divisi: m.divisi || "-", batch: s.batch, hadiah: s.hadiah, gambar: s.gambar, prizeId: s.prizeId, claimed: false, claimedTime: "", waktu };
+    for (const { member: m, slot: s } of pairedResults) {
+      const rec = {
+        nik: m.nik,
+        nama: m.nama,
+        divisi: m.divisi || "-",
+        batch: s.batch,
+        hadiah: s.hadiah,
+        gambar: s.gambar,
+        prizeId: s.prizeId,
+        claimed: false,
+        claimedTime: "",
+        waktu
+      };
       winnersOut.push(rec);
       prizeInc[s.prizeId] = (prizeInc[s.prizeId] || 0) + 1;
       ops.push({ type: "set", ref: doc(collection(db, "doorprize_winners")), data: rec });
     }
+
     Object.entries(prizeInc).forEach(([pid, inc]) => {
       ops.push({ type: "update", ref: doc(db, "doorprize_prizes", pid), data: { won: increment(inc) } });
     });
+
     ops.push({
       type: "set",
       ref: doc(db, "doorprize", "liveState"),
-      data: { status: "batch_winners", batch: selectedBatch, hadiah: `Pemenang ${selectedBatch} (${winnersOut.length} Orang)`, gambar: prizeSlots[0].gambar || "", winners: winnersOut }
+      data: {
+        status: "batch_winners",
+        batch: selectedBatch,
+        hadiah: `Pemenang ${selectedBatch} (${winnersOut.length} Orang)`,
+        gambar: prizeSlots[0].gambar || "",
+        winners: winnersOut
+      }
     });
+
     ops.push({
       type: "set",
       ref: doc(db, "stats", "summary"),
@@ -1933,6 +2044,13 @@ btnToggleStageFs?.addEventListener("click", async () => {
   } catch (err) {
     console.warn("Browser fullscreen API tidak tersedia:", err);
   }
+});
+
+// Tombol Undi di dalam Layar Panggung (memicu tombol btnStartDraw yang sudah ada)
+const btnStageDraw = document.getElementById("btnStageStartDraw");
+btnStageDraw?.addEventListener("click", () => {
+  if (!isAdminUser || isDrawing) return;
+  document.getElementById("btnStartDraw")?.click();
 });
 
 // Sinkronkan jika user keluar fullscreen dengan tombol ESC
