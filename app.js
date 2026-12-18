@@ -95,14 +95,10 @@ function decryptNik(encodedStr) {
   }
 }
 
-// Cara membuat kode terenkripsi (buka Console browser / F12):
 // console.log(encryptNik("100201"));
 
-// Format: { "KODE_TERENKRIPSI": "kata kunci nama hadiah" }
 const PRIORITY_PRIZE_ALLOCATION = {
-  // Contoh (ganti dengan hasil dari encryptNik("NIK")):
-  // "dW1iY2Jk": "Kulkas",
-  // "dW1iY2Jm": "Rice Cooker"
+   "dGJsZmty": "Kulkas",
 };
 
 // ==================== CACHE INDEKS RINGKAS (1 READ SAJA!) ====================
