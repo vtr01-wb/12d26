@@ -1069,3 +1069,93 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
   .input-row .form-control,
   .input-row .btn { width: 100%; }
 }
+
+/* ==================== MODE FULL SCREEN LAYAR PANGGUNG ==================== */
+body.stage-fullscreen .sidebar,
+body.stage-fullscreen .portal-header,
+body.stage-fullscreen #adminBanner,
+body.stage-fullscreen #guestMenuLockBanner,
+body.stage-fullscreen #view-doorprize > .card:not(.stage-box) {
+  display: none !important;
+}
+
+body.stage-fullscreen .main-content {
+  padding: 0 !important;
+  margin: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+}
+
+body.stage-fullscreen #view-doorprize {
+  display: block !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+body.stage-fullscreen .stage-box {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  border-radius: 0 !important;
+  border: none !important;
+  margin: 0 !important;
+  padding: 40px 28px !important;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  overflow-y: auto;
+  background: radial-gradient(circle at center, #1b5e3f 0%, #0b2e1e 100%);
+}
+
+body.stage-fullscreen .winner-nik {
+  font-size: clamp(3rem, 8vw, 6.2rem) !important;
+  margin: 18px 0 8px !important;
+}
+
+body.stage-fullscreen .winner-name {
+  font-size: clamp(1.8rem, 4.2vw, 3.2rem) !important;
+}
+
+body.stage-fullscreen .winner-div {
+  font-size: clamp(1.1rem, 2vw, 1.5rem) !important;
+}
+
+body.stage-fullscreen .prize-preview {
+  max-height: 240px !important;
+  margin: 18px auto !important;
+}
+
+body.stage-fullscreen .batch-winners-grid {
+  width: 100%;
+  max-width: 1200px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)) !important;
+  gap: 16px !important;
+}
+
+/* Tombol Toggle Layar Penuh di pojok kanan atas panggung */
+.btn-stage-fullscreen {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2100;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #fff;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: background 0.15s ease;
+}
+
+.btn-stage-fullscreen:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Make sure stage-box has relative positioning when not fullscreen */
+.stage-box {
+  position: relative;
+}
