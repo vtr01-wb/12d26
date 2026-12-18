@@ -67,18 +67,36 @@ async function getMembersIndexCache() {
   const cached = sessionStorage.getItem(WAKIL_CACHE_KEY);
   if (cached) {
     try {
-      return JSON.parse(cached);
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     } catch {
       sessionStorage.removeItem(WAKIL_CACHE_KEY);
     }
   }
-  const snap = await getDoc(doc(db, "cache", "membersIndex"));
-  if (snap.exists() && Array.isArray(snap.data().list)) {
-    const list = snap.data().list;
-    sessionStorage.setItem(WAKIL_CACHE_KEY, JSON.stringify(list));
-    return list;
+
+  // 1. Utamakan ambil dari 1 dokumen indeks (hemat kuota: 1 read)
+  try {
+    const snap = await getDoc(doc(db, "cache", "membersIndex"));
+    if (snap.exists() && Array.isArray(snap.data().list) && snap.data().list.length > 0) {
+      const list = snap.data().list;
+      sessionStorage.setItem(WAKIL_CACHE_KEY, JSON.stringify(list));
+      return list;
+    }
+  } catch (err) {
+    console.warn("cache/membersIndex belum siap, beralih ke fallback:", err);
   }
-  return [];
+
+  // 2. Fallback otomatis: jika cache/membersIndex belum ada, baca koleksi members langsung
+  const memSnap = await getDocs(collection(db, "members"));
+  const fallbackList = memSnap.docs.map((d) => {
+    const data = d.data();
+    return { nik: data.nik, nama: data.nama, divisi: data.divisi || "-" };
+  });
+
+  if (fallbackList.length > 0) {
+    sessionStorage.setItem(WAKIL_CACHE_KEY, JSON.stringify(fallbackList));
+  }
+  return fallbackList;
 }
 
 function clearMembersIndexCache() {
@@ -1890,6 +1908,38 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
   } finally {
     isDrawing = false;
     btn.disabled = false;
+  }
+});
+
+// ==================== MODE FULL SCREEN LAYAR PANGGUNG ====================
+const btnToggleStageFs = document.getElementById("btnToggleStageFullscreen");
+
+function updateStageFullscreenBtnLabel() {
+  if (!btnToggleStageFs) return;
+  const isFs = document.body.classList.contains("stage-fullscreen");
+  btnToggleStageFs.innerHTML = isFs ? "&#x2715; Keluar Layar Penuh" : "&#x26F6; Layar Penuh";
+}
+
+btnToggleStageFs?.addEventListener("click", async () => {
+  const isActive = document.body.classList.toggle("stage-fullscreen");
+  updateStageFullscreenBtnLabel();
+
+  try {
+    if (isActive && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    } else if (!isActive && document.fullscreenElement) {
+      await document.exitFullscreen();
+    }
+  } catch (err) {
+    console.warn("Browser fullscreen API tidak tersedia:", err);
+  }
+});
+
+// Sinkronkan jika user keluar fullscreen dengan tombol ESC
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && document.body.classList.contains("stage-fullscreen")) {
+    document.body.classList.remove("stage-fullscreen");
+    updateStageFullscreenBtnLabel();
   }
 });
 
