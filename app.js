@@ -1333,12 +1333,25 @@ document.getElementById("btnStandbyDraw")?.addEventListener("click", async () =>
 document.getElementById("btnResetBatchDoorprize")?.addEventListener("click", async () => {
   const val = document.getElementById("selectResetBatch")?.value;
   if (!val || val === "none") return alert("Pilih batch yang akan direset terlebih dahulu.");
-  if (!confirm(val === "ALL" ? "Reset SEMUA pemenang doorprize?" : `Reset semua pemenang pada ${val}?`)) return;
+  if (!confirm(val === "ALL" ? "Reset SEMUA pemenang doorprize & hapus BATCH TAMBAHAN?" : `Reset semua pemenang pada ${val}?`)) return;
 
+  const EXTRA_BATCH_NAME = "BATCH TAMBAHAN";
   const ops = [];
+
   if (val === "ALL") {
+    // 1. Hapus semua pemenang
     winnersList.forEach((w) => ops.push({ type: "delete", ref: doc(db, "doorprize_winners", w.id) }));
-    prizesList.forEach((p) => ops.push({ type: "update", ref: doc(db, "doorprize_prizes", p.id), data: { won: 0 } }));
+
+    // 2. Hapus dokumen BATCH TAMBAHAN agar tidak dobel, dan reset won: 0 untuk batch asli
+    prizesList.forEach((p) => {
+      if ((p.batch || "").trim() === EXTRA_BATCH_NAME) {
+        ops.push({ type: "delete", ref: doc(db, "doorprize_prizes", p.id) });
+      } else {
+        ops.push({ type: "update", ref: doc(db, "doorprize_prizes", p.id), data: { won: 0 } });
+      }
+    });
+
+    // 3. Reset counter pemenang di stats/summary
     ops.push({ type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: 0 }, options: { merge: true } });
   } else {
     const toDelete = winnersList.filter((w) => (w.batch || "").trim() === val);
@@ -1348,6 +1361,7 @@ document.getElementById("btnResetBatchDoorprize")?.addEventListener("click", asy
     });
     ops.push({ type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: increment(-toDelete.length) }, options: { merge: true } });
   }
+
   await commitInChunks(ops);
   await loadDoorprizeAdmin();
   alert("✓ Reset doorprize selesai.");
