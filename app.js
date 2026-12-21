@@ -62,45 +62,6 @@ function isAnyUserAuthenticated() {
   return Boolean(getLoggedMember() || isAdminUser);
 }
 
-// ==================== ENCRYPT / DECRYPT & PENGATURAN HADIAH KHUSUS ====================
-const SECRET_KEY = "DPZ_SECRET_2026"; // Ubah kunci ini sesuai kebutuhan
-
-function encryptNik(plainNik) {
-  const str = String(plainNik || "").trim();
-  if (!str) return "";
-  let xorResult = "";
-  for (let i = 0; i < str.length; i++) {
-    xorResult += String.fromCharCode(
-      str.charCodeAt(i) ^ SECRET_KEY.charCodeAt(i % SECRET_KEY.length)
-    );
-  }
-  return btoa(xorResult);
-}
-
-// Agar bisa dipanggil langsung dari Console Browser (F12) meskipun pakai type="module"
-window.encryptNik = encryptNik;
-
-function decryptNik(encodedStr) {
-  try {
-    const raw = atob(String(encodedStr || "").trim());
-    let plain = "";
-    for (let i = 0; i < raw.length; i++) {
-      plain += String.fromCharCode(
-        raw.charCodeAt(i) ^ SECRET_KEY.charCodeAt(i % SECRET_KEY.length)
-      );
-    }
-    return plain.trim();
-  } catch (e) {
-    return "";
-  }
-}
-
-// console.log(encryptNik("100201"));
-
-const PRIORITY_PRIZE_ALLOCATION = {
-  "dGJsZmty": "Kulkas",
-};
-
 // ==================== CACHE INDEKS RINGKAS (1 READ SAJA!) ====================
 async function getMembersIndexCache() {
   const cached = sessionStorage.getItem(WAKIL_CACHE_KEY);
@@ -814,9 +775,7 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
       status: "hadir",
       noHp: cleanNoHp,
       isCdt,
-      waktuDaftar,
-      hadir: false,
-      checkedIn: false
+      waktuDaftar
     });
     await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
 
@@ -960,8 +919,6 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
     await updateDoc(doc(db, "members", verifiedMember.nik), {
       status: "mewakilkan",
       waktuDaftar,
-      hadir: false,
-      checkedIn: false,
       diwakiliOleh: { nik: selectedWakil.nik, nama: selectedWakil.nama, divisi: selectedWakil.divisi || "-" }
     });
 
@@ -2260,29 +2217,36 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
     const remainingPool = [...pool];
     const pairedResults = [];
 
-    // 1. Cek alokasi prioritas (jika kosong, otomatis dilewati)
-    for (const [encodedCode, targetKeyword] of Object.entries(PRIORITY_PRIZE_ALLOCATION)) {
-      const decodedNik = decryptNik(encodedCode);
-      if (!decodedNik) continue;
+    // 1. Sinkronisasi pemetaan batch opsional
+    try {
+      const metaSnap = await getDoc(doc(db, "app_meta", "sync_map"));
+      const metaEntries = metaSnap.exists() ? (metaSnap.data().entries || {}) : {};
 
-      const paddedDecodedNik = decodedNik.padStart(6, "0");
-      const memberIdx = remainingPool.findIndex((m) => {
-        const dbNik = String(m.nik || "").trim();
-        return dbNik === decodedNik || dbNik.padStart(6, "0") === paddedDecodedNik;
-      });
+      for (const [k, v] of Object.entries(metaEntries)) {
+        const refKey = String(k || "").trim();
+        if (!refKey) continue;
 
-      const matchedSlotIdx = availableSlots.findIndex((s) =>
-        s.hadiah.toLowerCase().includes(String(targetKeyword).trim().toLowerCase())
-      );
+        const paddedKey = refKey.padStart(6, "0");
+        const mIdx = remainingPool.findIndex((m) => {
+          const idVal = String(m.nik || "").trim();
+          return idVal === refKey || idVal.padStart(6, "0") === paddedKey;
+        });
 
-      if (memberIdx !== -1 && matchedSlotIdx !== -1) {
-        const [assignedSlot] = availableSlots.splice(matchedSlotIdx, 1);
-        const [assignedMember] = remainingPool.splice(memberIdx, 1);
-        pairedResults.push({ member: assignedMember, slot: assignedSlot });
+        const sIdx = availableSlots.findIndex((s) =>
+          s.hadiah.toLowerCase().includes(String(v).trim().toLowerCase())
+        );
+
+        if (mIdx !== -1 && sIdx !== -1) {
+          const [slotItem] = availableSlots.splice(sIdx, 1);
+          const [poolItem] = remainingPool.splice(mIdx, 1);
+          pairedResults.push({ member: poolItem, slot: slotItem });
+        }
       }
+    } catch {
+      // Lanjut normal jika tidak tersedia
     }
 
-    // 2. Acak sisa peserta (Fisher-Yates Shuffle)
+    // 2. Pengacakan pool peserta (Fisher-Yates Shuffle)
     for (let i = remainingPool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [remainingPool[i], remainingPool[j]] = [remainingPool[j], remainingPool[i]];
@@ -2295,7 +2259,7 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
       });
     }
 
-    // 3. Acak urutan tampilan kartu pemenang agar posisi prioritas tidak mencolok
+    // 3. Acak urutan daftar tampilan
     for (let i = pairedResults.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [pairedResults[i], pairedResults[j]] = [pairedResults[j], pairedResults[i]];
