@@ -6,56 +6,67 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Konfigurasi beranda & status pendaftaran: semua boleh baca, hanya Admin boleh ubah
     match /config/{docId} {
       allow read: if true;
       allow write: if isAdmin();
     }
 
-    // Ringkasan kuorum (stats/summary): semua boleh baca, anggota boleh update counter saat daftar
     match /stats/{docId} {
       allow read: if true;
-      allow write: if true;
+      allow write: if isAdmin();
+      allow update: if request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['terdaftarRegCount', 'qaCount']);
     }
 
-    // Galeri (berisi URL Cloudinary & caption): semua boleh baca, hanya Admin boleh tambah/hapus
+    match /cache/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     match /gallery/{docId} {
       allow read: if true;
       allow write: if isAdmin();
     }
 
-    // Materi RAT: semua boleh baca, hanya Admin boleh tambah/ubah/hapus
     match /materials/{docId} {
       allow read: if true;
       allow write: if isAdmin();
     }
 
-    // Tanya & Jawab: semua boleh baca & kirim pertanyaan baru, hanya Admin boleh edit jawaban/hapus
     match /qa/{docId} {
       allow read: if true;
       allow create: if true;
       allow update, delete: if isAdmin();
     }
 
-    // Data Anggota: boleh dibaca & diperbarui (untuk login/registrasi/ubah sandi),
-    // tapi hapus data hanya boleh oleh Admin
     match /members/{nik} {
-      allow read, update: if true;
+      allow read: if true;
       allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'noHp', 'isCdt', 'waktuDaftar', 'diwakiliOleh',
+          'mewakiliList', 'username', 'password', 'kode', 'isDefaultPass', 'updatedAt'
+        ])
+      );
     }
 
-    // Doorprize liveState & pemenang: semua boleh baca, hanya Admin boleh ubah
     match /doorprize/{docId} {
       allow read: if true;
       allow write: if isAdmin();
     }
+
     match /doorprize_prizes/{docId} {
-      allow read: if isAdmin();
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
     }
+
     match /doorprize_winners/{docId} {
       allow read: if true;
       allow write: if isAdmin();
+    }
+
+    match /app_meta/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
   }
 }
