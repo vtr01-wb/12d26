@@ -1005,11 +1005,12 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
 }
 
 /* =========================================================
-   TAMPILAN HP RINGKAS (BOTTOM NAVIGATION BAR)
+   TAMPILAN HP RINGKAS & MODERN (MOBILE APP FEEL)
    ========================================================= */
 @media (max-width: 820px) {
+  /* Safe area agar tidak tertutup garis navigasi HP */
   body {
-    padding-bottom: 76px;
+    padding-bottom: calc(82px + env(safe-area-inset-bottom));
   }
 
   .app-shell {
@@ -1017,7 +1018,7 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     display: block;
   }
 
-  /* Ubah Sidebar menjadi bar fixed di bagian bawah layar HP */
+  /* Ubah Sidebar menjadi Bottom Navigation Bar dengan efek glassmorphism */
   .sidebar {
     position: fixed !important;
     top: auto !important;
@@ -1025,11 +1026,14 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     left: 0;
     right: 0;
     width: 100% !important;
-    height: 64px !important;
-    padding: 4px 6px !important;
+    height: calc(66px + env(safe-area-inset-bottom)) !important;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom)) 6px !important;
     margin: 0 !important;
+    background: rgba(11, 46, 30, 0.9) !important;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     border-right: none;
-    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    border-top: 1px solid rgba(251, 191, 36, 0.25);
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25);
     display: flex !important;
@@ -1045,7 +1049,7 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
 
   body:has(#adminBanner:not(.hidden)) .sidebar {
     top: auto !important;
-    height: 64px !important;
+    height: calc(66px + env(safe-area-inset-bottom)) !important;
   }
 
   /* Sembunyikan logo, info kartu anggota, label grup, & tombol login bawah di bar HP */
@@ -1056,14 +1060,18 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     display: none !important;
   }
 
-  /* Gabungkan grup menu menjadi 1 baris horizontal */
-  .sidebar .nav-group {
+  /* Gabungkan grup menu menjadi 1 baris horizontal (kecuali yang hidden) */
+  .sidebar .nav-group:not(.hidden) {
     display: flex !important;
     flex-direction: row !important;
     gap: 4px;
     margin: 0 !important;
     padding: 0 !important;
     flex: 0 0 auto;
+  }
+
+  .sidebar .nav-group.hidden {
+    display: none !important;
   }
 
   /* Tombol menu mungil: ikon di atas, teks kecil di bawah */
@@ -1081,6 +1089,17 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     border-radius: 10px;
     margin: 0 !important;
     background: transparent;
+    transition: transform 0.15s ease, background 0.2s ease, color 0.2s ease;
+  }
+
+  .sidebar .nav-item:active {
+    transform: scale(0.92);
+  }
+
+  .sidebar .nav-item.active {
+    background: rgba(245, 158, 11, 0.22);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    color: #fde68a;
   }
 
   .sidebar .nav-item .nav-icon {
@@ -1100,10 +1119,75 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     margin-left: 0;
   }
 
+  /* Header Atas Lebih Ringkas & Rapi */
+  .portal-header {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 14px;
+    margin-bottom: 14px;
+    backdrop-filter: blur(8px);
+  }
+
   .portal-header h1 { font-size: 1.18rem; line-height: 1.3; }
   .portal-header p { font-size: 0.8rem; }
-  .search-pill { width: 100%; }
-  .card { padding: 16px 14px; border-radius: 16px; }
+
+  .topbar-controls {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .search-pill {
+    width: 100%;
+    flex: 1 1 100%;
+    padding: 9px 14px;
+    background: rgba(0, 0, 0, 0.2);
+  }
+
+  .pill-login-btn {
+    padding: 7px 12px;
+    font-size: 0.78rem;
+  }
+
+  /* Card & Spasi Lebih Enak Dilihat */
+  .card {
+    padding: 16px 14px;
+    border-radius: 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  }
+
+  .card-title { font-size: 1rem; }
+
+  /* Banner Galeri / Slideshow Lebih Proporsional */
+  .slideshow-container,
+  .slide-welcome-banner {
+    min-height: 165px;
+    border-radius: 14px;
+  }
+
+  .slide-welcome-banner {
+    padding: 20px 16px;
+  }
+
+  .slide-welcome-banner h3 { font-size: 1rem; }
+
+  /* KPI & Ringkasan Berjejer 2 Kolom (Lebih Hemat Scroll) */
+  .home-bento-top .side-stack {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .mini-stat-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px 12px;
+  }
+
+  .mini-stat-info h3 { font-size: 1.08rem; }
 
   .kpi-grid,
   .grid-2,
@@ -1114,13 +1198,60 @@ tr.row-overlimit { background-color: #fee2e2 !important; }
     gap: 10px;
   }
 
-  .ring-summary-body { flex-direction: column; align-items: flex-start; }
+  .ring-summary-body {
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 12px;
+  }
+
+  .concentric-graphic {
+    width: 92px;
+    height: 92px;
+  }
+
+  .ring-outer { width: 88px; height: 88px; border-width: 7px; }
+  .ring-middle { width: 62px; height: 62px; border-width: 6px; }
+  .ring-inner { width: 38px; height: 38px; border-width: 5px; }
+
   .winner-nik { font-size: 1.8rem; }
   .winner-name { font-size: 1.15rem; }
+
+  /* Tombol & Input Nyaman untuk Jempol */
+  .btn,
+  .form-control {
+    min-height: 42px;
+    border-radius: 12px;
+  }
+
+  .btn:active {
+    transform: scale(0.97);
+  }
+
+  .btn-sm {
+    min-height: 34px;
+    padding: 5px 10px;
+    border-radius: 9px;
+  }
 
   .input-row { flex-direction: column; align-items: stretch; }
   .input-row .form-control,
   .input-row .btn { width: 100%; }
+
+  /* Tabel Lebih Rapi di Layar Kecil */
+  .table-wrap {
+    border-radius: 12px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  table { font-size: 0.78rem; }
+  th, td { padding: 8px 10px; }
+
+  /* Modal Login / Ubah Akun Pas di Layar HP */
+  .modal-content {
+    padding: 20px 16px;
+    border-radius: 20px;
+    max-width: 94vw;
+  }
 }
 
 /* ==================== MODE FULL SCREEN LAYAR PANGGUNG ==================== */
