@@ -31,17 +31,18 @@ let allQaItems = [];
 let selectedCategory = "ALL";
 let allPresensiMembers = [];
 let allAdminAccountsList = [];
+let adminRegisteredList = [];
 let computedProxyAnalysis = null;
 let targetKuorum = 50;
 let doorprizeListenerUnsub = null;
 let prizesList = [];
 let winnersList = [];
 let bingkisanEligibleMembers = [];
-let doorprizePoolCache = null; // Cache sementara pool peserta hadir saat sesi undian
+let doorprizePoolCache = null;
 let isDrawing = false;
 
 const MEMBER_SESSION_KEY = "kkubsai_member_session";
-const WAKIL_CACHE_KEY = "rat_members_index_cache"; // Auto-hapus saat tab ditutup / selesai dipakai
+const WAKIL_CACHE_KEY = "rat_members_index_cache";
 
 // ==================== HELPER UMUM ====================
 function escapeHtml(str) {
@@ -76,7 +77,6 @@ async function getMembersIndexCache() {
     }
   }
 
-  // 1. Utamakan ambil dari 1 dokumen indeks (hemat kuota: 1 read)
   try {
     const snap = await getDoc(doc(db, "cache", "membersIndex"));
     if (snap.exists() && Array.isArray(snap.data().list) && snap.data().list.length > 0) {
@@ -88,7 +88,6 @@ async function getMembersIndexCache() {
     console.warn("cache/membersIndex belum siap, beralih ke fallback:", err);
   }
 
-  // 2. Fallback otomatis: jika cache/membersIndex belum ada, baca koleksi members langsung
   const memSnap = await getDocs(collection(db, "members"));
   const fallbackList = memSnap.docs.map((d) => {
     const data = d.data();
@@ -126,7 +125,6 @@ function normalizeNik(raw) {
   return cleaned ? cleaned.padStart(6, "0") : "";
 }
 
-// Helper commit batch Firestore secara PARALEL (lebih cepat untuk 1.200+ data)
 async function commitInChunks(operations) {
   const CHUNK_SIZE = 450;
   const promises = [];
@@ -140,6 +138,11 @@ async function commitInChunks(operations) {
     promises.push(batch.commit());
   }
   await Promise.all(promises);
+}
+
+async function fetchAllMembersFresh() {
+  const snap = await getDocs(collection(db, "members"));
+  return snap.docs.map((d) => d.data());
 }
 
 // ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS 4 AKSI HAPUS/RESET) ====================
@@ -263,7 +266,6 @@ function syncAuthUI() {
     if (sideLoginLabel) sideLoginLabel.textContent = "Login Anggota / Admin";
   }
 
-  // Tombol undi di dalam layar panggung khusus Admin
   const btnStageDraw = document.getElementById("btnStageStartDraw");
   if (btnStageDraw) {
     btnStageDraw.classList.toggle("hidden", !isAdminUser);
@@ -272,7 +274,7 @@ function syncAuthUI() {
   renderRegistrasiByAuthState();
 }
 
-// ==================== LOGIN & LOGOUT TERPADU (HEMAT 1 READ) ====================
+// ==================== LOGIN & LOGOUT TERPADU ====================
 const unifiedLoginModal = document.getElementById("unifiedLoginModal");
 const memberChangeModal = document.getElementById("memberChangeAccountModal");
 
@@ -382,10 +384,10 @@ document.getElementById("formUnifiedLogin")?.addEventListener("submit", async (e
       username: matched.username || matched.nik
     }));
 
-    isAdminUser = false; // Pastikan state admin langsung nonaktif
+    isAdminUser = false;
     closeUnifiedLoginPopup();
     syncAuthUI();
-    switchView("home", true); // Langsung pindah ke Home saat ganti ke login user
+    switchView("home", true);
 
     if (String(matched.password || matched.nik) === String(matched.nik)) {
       if (confirm(`Selamat datang, ${matched.nama}!\nAnda masih menggunakan password default (NIK 6 digit). Ingin mengganti Username & Password sekarang?`)) {
@@ -510,7 +512,6 @@ window.switchView = (viewName, bypassLoginCheck = false) => {
     return;
   }
 
-  // Bersihkan cache sementara jika meninggalkan menu pendaftaran / doorprize
   if (viewName !== "registrasi") clearMembersIndexCache();
   if (viewName !== "doorprize") doorprizePoolCache = null;
 
@@ -668,7 +669,7 @@ function updateRegLockIndicators() {
   renderRegistrasiByAuthState();
 }
 
-// ==================== 2. PENDAFTARAN RAT (CACHE INDEX 1 READ!) ====================
+// ==================== 2. PENDAFTARAN RAT ====================
 async function loadRegConfig() {
   const snap = await getDoc(doc(db, "config", "rat"));
   regOpen = !(snap.exists() && snap.data().regOpen === false);
@@ -727,8 +728,7 @@ async function loadLoggedMemberRegistration(nik) {
 
   verifiedMember = snap.data();
   const status = verifiedMember.status || "";
-  const heldProxiesObj = verifiedMember.mewakiliList || {};
-  const heldProxies = Object.values(heldProxiesObj);
+  const heldProxies = Object.values(verifiedMember.mewakiliList || {});
 
   document.getElementById("verNik").textContent = verifiedMember.nik;
   document.getElementById("verNama").textContent = verifiedMember.nama;
@@ -808,7 +808,6 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
       waktuDaftar
     });
     await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
-
     await loadLoggedMemberRegistration(verifiedMember.nik);
     showRegMessage("✓ Pendaftaran RAT berhasil disimpan!");
   } catch (err) {
@@ -889,7 +888,6 @@ async function cariWakilAction() {
             <button type="button" class="btn btn-sm btn-primary" onclick="pilihWakilDariHasil('${escapeHtml(m.nik)}')">Pilih</button>
           </div>
         `).join("")}
-        ${matches.length > 15 ? `<div class="small muted text-center" style="padding:6px;">Menampilkan 15 dari ${matches.length} hasil. Persempit kata kunci.</div>` : ""}
       </div>
     `;
   } catch (err) {
@@ -1151,7 +1149,7 @@ window.deleteQaItem = async (id) => {
   await loadQaData();
 };
 
-// ==================== 5. DOORPRIZE (ONSNAPSHOT HANYA DI 1 DOKUMEN + POOL CACHE) ====================
+// ==================== 5. DOORPRIZE ====================
 let localRollTimer = null;
 
 function initDoorprizeView() {
@@ -1293,22 +1291,12 @@ window.forfeitWinnerById = async (id) => {
   );
 
   if (existingExtra) {
-    ops.push({
-      type: "update",
-      ref: doc(db, "doorprize_prizes", existingExtra.id),
-      data: { qty: increment(1) }
-    });
+    ops.push({ type: "update", ref: doc(db, "doorprize_prizes", existingExtra.id), data: { qty: increment(1) } });
   } else {
     ops.push({
       type: "set",
       ref: doc(collection(db, "doorprize_prizes")),
-      data: {
-        batch: EXTRA_BATCH_NAME,
-        hadiah: target.hadiah,
-        qty: 1,
-        won: 0,
-        gambar: target.gambar || ""
-      }
+      data: { batch: EXTRA_BATCH_NAME, hadiah: target.hadiah, qty: 1, won: 0, gambar: target.gambar || "" }
     });
   }
 
@@ -1355,7 +1343,6 @@ document.getElementById("btnStandbyDraw")?.addEventListener("click", async () =>
   });
 });
 
-// [WAJIB PASSWORD ADMIN] Reset Doorprize
 document.getElementById("btnResetBatchDoorprize")?.addEventListener("click", async () => {
   const val = document.getElementById("selectResetBatch")?.value;
   if (!val || val === "none") return alert("Pilih batch yang akan direset terlebih dahulu.");
@@ -1667,6 +1654,7 @@ function loadAllAdminData() {
   loadConfigAdmin();
   loadMasterStats();
   loadMembersAccountTable();
+  loadRegisteredParticipantsAdmin();
   loadMaterialsData();
   loadDoorprizeAdmin();
 }
@@ -1797,7 +1785,187 @@ window.resetSingleMemberAccount = async (nik) => {
   alert(`✓ Akun NIK ${nik} berhasil direset.`);
 };
 
-// ==================== TEMPLATE & EXPORT EXCEL ====================
+// ==================== TABEL PESERTA SUDAH DAFTAR RAT DI MANAGEMENT ADMIN ====================
+window.loadRegisteredParticipantsAdmin = async () => {
+  const members = await fetchAllMembersFresh();
+  adminRegisteredList = members.filter((m) => m.status === "hadir" || m.status === "mewakilkan");
+  renderAdminRegisteredTable();
+};
+
+function renderAdminRegisteredTable() {
+  const tbody = document.getElementById("adminRegisteredTableBody");
+  const badge = document.getElementById("admRegCountBadge");
+  if (!tbody) return;
+
+  const filter = document.getElementById("filterAdmRegistered")?.value || "all";
+  const q = (document.getElementById("searchAdmRegistered")?.value || "").trim().toLowerCase();
+
+  const filtered = adminRegisteredList.filter((m) => {
+    const matchStatus = filter === "all" || m.status === filter;
+    const matchQuery = !q ||
+      String(m.nik || "").toLowerCase().includes(q) ||
+      String(m.nama || "").toLowerCase().includes(q) ||
+      String(m.divisi || "").toLowerCase().includes(q);
+    return matchStatus && matchQuery;
+  });
+
+  if (badge) {
+    const hCount = adminRegisteredList.filter((m) => m.status === "hadir").length;
+    const wCount = adminRegisteredList.filter((m) => m.status === "mewakilkan").length;
+    badge.textContent = `${adminRegisteredList.length} Terdaftar (${hCount} Hadir • ${wCount} Diwakilkan)`;
+  }
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center muted">Belum ada peserta yang mendaftar RAT.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.slice(0, 200).map((m, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td><strong>${escapeHtml(m.nik)}</strong></td>
+      <td>${escapeHtml(m.nama)}</td>
+      <td>${escapeHtml(m.divisi || "-")}</td>
+      <td class="small">${escapeHtml(m.noHp || "-")}</td>
+      <td>${m.status === "hadir"
+        ? `<span class="badge badge-success">Hadir Sendiri</span>`
+        : `<span class="badge badge-gold">Diwakilkan</span>`}</td>
+      <td class="small">${m.status === "hadir"
+        ? `CDT: ${escapeHtml(m.isCdt || "-")}`
+        : `Wakil: ${escapeHtml(m.diwakiliOleh?.nama || "-")} (${escapeHtml(m.diwakiliOleh?.nik || "-")})`}</td>
+      <td class="small">${escapeHtml(m.waktuDaftar || "-")}</td>
+    </tr>
+  `).join("");
+}
+
+document.getElementById("filterAdmRegistered")?.addEventListener("change", renderAdminRegisteredTable);
+document.getElementById("searchAdmRegistered")?.addEventListener("input", renderAdminRegisteredTable);
+
+// ==================== PUSAT DOWNLOAD LAPORAN EXCEL (5 LAPORAN) ====================
+document.getElementById("btnExpMasterAnggota")?.addEventListener("click", async () => {
+  const members = await fetchAllMembersFresh();
+  if (!members.length) return alert("Data master anggota kosong.");
+  const rows = members.map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Username: m.username || m.nik
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "MasterAnggota");
+  XLSX.writeFile(wb, "Master_Anggota_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExpStatusRegistrasi")?.addEventListener("click", async () => {
+  const members = await fetchAllMembersFresh();
+  if (!members.length) return alert("Data anggota kosong.");
+
+  const sudah = members.filter((m) => m.status === "hadir" || m.status === "mewakilkan").map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Status: m.status === "hadir" ? "HADIR SENDIRI" : "DIWAKILKAN",
+    CDT: m.isCdt || "-",
+    Diwakili_Oleh: m.diwakiliOleh?.nama ? `${m.diwakiliOleh.nama} (${m.diwakiliOleh.nik})` : "-",
+    Waktu_Daftar: m.waktuDaftar || "-"
+  }));
+
+  const belum = members.filter((m) => m.status !== "hadir" && m.status !== "mewakilkan").map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Status: "BELUM REGISTRASI"
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sudah.length ? sudah : [{ Info: "Belum ada data" }]), "Sudah_Registrasi");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(belum.length ? belum : [{ Info: "Semua sudah registrasi" }]), "Belum_Registrasi");
+  XLSX.writeFile(wb, "Laporan_Registrasi_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExpSudahPresensi")?.addEventListener("click", async () => {
+  const members = await fetchAllMembersFresh();
+  const hadir = members.filter((m) => m.checkedIn || m.hadir).map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    No_HP: m.noHp || "",
+    Status_Presensi: "SUDAH PRESENSI",
+    Waktu_Hadir: m.waktuHadir || "-"
+  }));
+  if (!hadir.length) return alert("Belum ada peserta yang melakukan presensi.");
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hadir), "Sudah_Presensi");
+  XLSX.writeFile(wb, "Laporan_Sudah_Presensi_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExpStatusBingkisan")?.addEventListener("click", async () => {
+  const members = await fetchAllMembersFresh();
+  const eligible = members.filter((m) => m.checkedIn || m.hadir);
+
+  const sudah = eligible.filter((m) => m.bingkisanTaken === true).map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    Status: "SUDAH AMBIL",
+    Waktu_Ambil: m.waktuBingkisan || "-"
+  }));
+
+  const belum = eligible.filter((m) => !m.bingkisanTaken).map((m, i) => ({
+    No: i + 1,
+    NIK: m.nik,
+    Nama: m.nama || "",
+    Divisi: m.divisi || "",
+    Status: "BELUM AMBIL"
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sudah.length ? sudah : [{ Info: "Belum ada yang ambil" }]), "Sudah_Ambil_Bingkisan");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(belum.length ? belum : [{ Info: "Semua sudah ambil" }]), "Belum_Ambil_Bingkisan");
+  XLSX.writeFile(wb, "Laporan_Bingkisan_RAT_2026.xlsx");
+});
+
+document.getElementById("btnExpStatusDoorprize")?.addEventListener("click", async () => {
+  const snap = await getDocs(collection(db, "doorprize_winners"));
+  const winners = snap.docs.map((d) => d.data());
+  if (!winners.length) return alert("Belum ada data pemenang doorprize.");
+
+  const sudah = winners.filter((w) => w.claimed === true).map((w, i) => ({
+    No: i + 1,
+    NIK: w.nik,
+    Nama: w.nama || "",
+    Divisi: w.divisi || "",
+    Batch: w.batch || "",
+    Hadiah: w.hadiah || "",
+    Status: "SUDAH DIAMBIL",
+    Waktu_Ambil: w.claimedTime || "-"
+  }));
+
+  const belum = winners.filter((w) => !w.claimed).map((w, i) => ({
+    No: i + 1,
+    NIK: w.nik,
+    Nama: w.nama || "",
+    Divisi: w.divisi || "",
+    Batch: w.batch || "",
+    Hadiah: w.hadiah || "",
+    Status: "BELUM DIAMBIL"
+  }));
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sudah.length ? sudah : [{ Info: "Belum ada yang ambil" }]), "Sudah_Ambil_Doorprize");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(belum.length ? belum : [{ Info: "Semua sudah ambil" }]), "Belum_Ambil_Doorprize");
+  XLSX.writeFile(wb, "Laporan_Doorprize_RAT_2026.xlsx");
+});
+
+// ==================== TEMPLATE & EXPORT EXCEL LAINNYA ====================
 document.getElementById("btnDownloadTemplateMember")?.addEventListener("click", () => {
   const ws = XLSX.utils.json_to_sheet([
     { NIK: "100201", NAMA: "Budi Santoso", DIVISI: "PRODUKSI", NO_HP: "081234567890" },
@@ -1840,81 +2008,51 @@ document.getElementById("btnDownloadTemplatePrize")?.addEventListener("click", (
 
 document.getElementById("btnDownloadAkunExcel")?.addEventListener("click", () => {
   const rows = allAdminAccountsList.map((m, i) => ({
-    No: i + 1,
-    NIK: m.nik,
-    Nama: m.nama || "",
-    Divisi: m.divisi || "",
-    No_HP: m.noHp || "",
-    Username: m.username || m.nik,
-    Password: m.password || m.kode || m.nik
+    No: i + 1, NIK: m.nik, Nama: m.nama || "", Divisi: m.divisi || "", No_HP: m.noHp || "", Username: m.username || m.nik, Password: m.password || m.kode || m.nik
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "DataAkunAnggota");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "DataAkunAnggota");
   XLSX.writeFile(wb, "Data_Akun_Anggota_RAT.xlsx");
 });
 
 document.getElementById("btnExportPresensi")?.addEventListener("click", () => {
   const rows = allPresensiMembers.map((m, i) => ({
-    No: i + 1,
-    NIK: m.nik,
-    Nama: m.nama || "",
-    Divisi: m.divisi || "",
-    No_HP: m.noHp || "",
-    Tahap_1: m.status || "belum",
-    Presensi_Hari_H: (m.checkedIn || m.hadir) ? "HADIR" : "BELUM",
-    Waktu_Hadir: m.waktuHadir || "",
-    Diwakili_Oleh: m.diwakiliOleh?.nama ? `${m.diwakiliOleh.nama} (${m.diwakiliOleh.nik})` : ""
+    No: i + 1, NIK: m.nik, Nama: m.nama || "", Divisi: m.divisi || "", No_HP: m.noHp || "",
+    Tahap_1: m.status || "belum", Presensi_Hari_H: (m.checkedIn || m.hadir) ? "HADIR" : "BELUM",
+    Waktu_Hadir: m.waktuHadir || "", Diwakili_Oleh: m.diwakiliOleh?.nama ? `${m.diwakiliOleh.nama} (${m.diwakiliOleh.nik})` : ""
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "RekapPresensi");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "RekapPresensi");
   XLSX.writeFile(wb, "Rekap_Presensi_RAT_2026.xlsx");
 });
 
 document.getElementById("btnExportBingkisan")?.addEventListener("click", () => {
   const rows = bingkisanEligibleMembers.map((m, i) => ({
-    No: i + 1,
-    NIK: m.nik,
-    Nama: m.nama || "",
-    Divisi: m.divisi || "",
-    Waktu_Hadir: m.waktuHadir || "",
-    Status_Bingkisan: m.bingkisanTaken ? "SUDAH AMBIL" : "BELUM",
-    Waktu_Ambil: m.waktuBingkisan || ""
+    No: i + 1, NIK: m.nik, Nama: m.nama || "", Divisi: m.divisi || "",
+    Waktu_Hadir: m.waktuHadir || "", Status_Bingkisan: m.bingkisanTaken ? "SUDAH AMBIL" : "BELUM", Waktu_Ambil: m.waktuBingkisan || ""
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "RekapBingkisan");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "RekapBingkisan");
   XLSX.writeFile(wb, "Rekap_Bingkisan_RAT_2026.xlsx");
 });
 
 document.getElementById("btnExportWinners")?.addEventListener("click", () => {
   const rows = winnersList.map((w, i) => ({
-    No: i + 1,
-    NIK: w.nik,
-    Nama: w.nama || "",
-    Divisi: w.divisi || "",
-    Batch: w.batch || "",
-    Hadiah: w.hadiah || "",
-    Status_Ambil: w.claimed ? "SUDAH DIAMBIL" : "BELUM",
-    Waktu_Ambil: w.claimedTime || ""
+    No: i + 1, NIK: w.nik, Nama: w.nama || "", Divisi: w.divisi || "",
+    Batch: w.batch || "", Hadiah: w.hadiah || "", Status_Ambil: w.claimed ? "SUDAH DIAMBIL" : "BELUM", Waktu_Ambil: w.claimedTime || ""
   }));
-  const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "PemenangDoorprize");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "PemenangDoorprize");
   XLSX.writeFile(wb, "Rekap_Pemenang_Doorprize_RAT.xlsx");
 });
 
-// ==================== 1. UPLOAD MASTER ANGGOTA (AMAN: TIDAK RESET REGISTRASI) ====================
+// ==================== 1. UPLOAD MASTER ANGGOTA ====================
 document.getElementById("btnUploadMaster")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnUploadMaster");
   const fileInput = document.getElementById("fileMasterExcel");
   const file = fileInput?.files?.[0];
-
   if (!file) return alert("Pilih file Excel master anggota terlebih dahulu.");
-  if (typeof XLSX === "undefined") {
-    return alert("Library XLSX (SheetJS) belum termuat di halaman HTML.");
-  }
+  if (typeof XLSX === "undefined") return alert("Library XLSX (SheetJS) belum termuat di halaman HTML.");
 
   btn.disabled = true;
   btn.textContent = "⏳ Memproses Excel...";
@@ -1933,19 +2071,14 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
 
     rows.forEach((r) => {
       const clean = {};
-      Object.keys(r).forEach((k) => {
-        clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k];
-      });
-
+      Object.keys(r).forEach((k) => { clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k]; });
       const nik = normalizeNik(clean.NIK || clean["NO INDUK"] || clean["NO. INDUK"] || clean["NO_INDUK"]);
       const nama = String(clean.NAMA || clean["NAMA LENGKAP"] || clean["NAMA ANGGOTA"] || "").trim();
       const divisi = String(clean.DIVISI || clean.BAGIAN || clean.DEPT || clean.DEPARTEMEN || "UMUM").trim();
       const noHp = String(clean.NO_HP || clean["NO HP"] || clean.HP || clean["NO. HP"] || clean.WA || "").trim();
-
       if (!nik || !nama) return;
 
-      const existing = existingMap[nik];
-      if (existing) {
+      if (existingMap[nik]) {
         const updateData = { nik, nama, divisi };
         if (noHp) updateData.noHp = noHp;
         ops.push({ type: "set", ref: doc(db, "members", nik), data: updateData, options: { merge: true } });
@@ -1963,22 +2096,11 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
     });
 
     if (!ops.length) return alert("Tidak ada baris valid (pastikan header: NIK, NAMA, DIVISI).");
-    btn.textContent = `⏳ Mengunggah ${ops.length} anggota...`;
-
     await commitInChunks(ops);
 
-    const indexList = Object.values(indexMap).map((m) => ({
-      nik: m.nik,
-      nama: m.nama,
-      divisi: m.divisi || "-"
-    }));
-
+    const indexList = Object.values(indexMap).map((m) => ({ nik: m.nik, nama: m.nama, divisi: m.divisi || "-" }));
     await setDoc(doc(db, "stats", "summary"), { totalCount: indexList.length }, { merge: true });
-    try {
-      await setDoc(doc(db, "cache", "membersIndex"), { list: indexList, updatedAt: Date.now() });
-    } catch (cacheErr) {
-      console.warn("cache/membersIndex gagal diperbarui:", cacheErr);
-    }
+    try { await setDoc(doc(db, "cache", "membersIndex"), { list: indexList, updatedAt: Date.now() }); } catch {}
 
     clearMembersIndexCache();
     doorprizePoolCache = null;
@@ -1994,24 +2116,17 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
   }
 });
 
-// ==================== 2. UPLOAD MANUAL REGISTRASI (EXCEL) ====================
+// ==================== 2. UPLOAD MANUAL REGISTRASI ====================
 document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnUploadManualRegistrasi");
   const fileInput = document.getElementById("fileUploadManualRegistrasi");
   const fb = document.getElementById("uploadRegistrasiFeedback");
   const file = fileInput?.files?.[0];
-
-  if (!file) {
-    fb.innerHTML = `<p class="small text-danger">Pilih file Excel manual registrasi terlebih dahulu.</p>`;
-    return;
-  }
-  if (typeof XLSX === "undefined") {
-    return alert("Library XLSX (SheetJS) belum termuat di halaman HTML.");
-  }
+  if (!file) { fb.innerHTML = `<p class="small text-danger">Pilih file Excel manual registrasi terlebih dahulu.</p>`; return; }
+  if (typeof XLSX === "undefined") return alert("Library XLSX (SheetJS) belum termuat.");
 
   btn.disabled = true;
   btn.textContent = "⏳ Membaca Excel...";
-  fb.innerHTML = `<p class="small muted">Memeriksa data master anggota...</p>`;
 
   try {
     const existingSnap = await getDocs(collection(db, "members"));
@@ -2022,26 +2137,15 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
     const ops = [];
     const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-
-    let appliedHadir = 0;
-    let appliedWakil = 0;
-    let skippedNotFound = 0;
-    let skippedInvalid = 0;
+    let appliedHadir = 0, appliedWakil = 0, skippedNotFound = 0, skippedInvalid = 0;
 
     rows.forEach((r) => {
       const clean = {};
-      Object.keys(r).forEach((k) => {
-        clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k];
-      });
-
+      Object.keys(r).forEach((k) => { clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k]; });
       const nik = normalizeNik(clean.NIK || clean["NO INDUK"] || clean["NO. INDUK"] || clean["NO_INDUK"]);
       if (!nik) return;
-
       const member = existingMap[nik];
-      if (!member) {
-        skippedNotFound++;
-        return;
-      }
+      if (!member) { skippedNotFound++; return; }
 
       const rawStatus = String(clean.STATUS || "").trim().toLowerCase();
       const noHp = String(clean.NO_HP || clean["NO HP"] || clean.HP || "").trim();
@@ -2055,34 +2159,14 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
         appliedHadir++;
       } else if (rawStatus === "mewakilkan" || rawStatus === "wakil") {
         const wakilMember = wakilNik ? existingMap[wakilNik] : null;
-        if (!wakilMember || wakilNik === nik) {
-          skippedInvalid++;
-          return;
-        }
+        if (!wakilMember || wakilNik === nik) { skippedInvalid++; return; }
         ops.push({
-          type: "update",
-          ref: doc(db, "members", nik),
-          data: {
-            status: "mewakilkan",
-            waktuDaftar,
-            diwakiliOleh: {
-              nik: wakilMember.nik,
-              nama: wakilMember.nama,
-              divisi: wakilMember.divisi || "-"
-            }
-          }
+          type: "update", ref: doc(db, "members", nik),
+          data: { status: "mewakilkan", waktuDaftar, diwakiliOleh: { nik: wakilMember.nik, nama: wakilMember.nama, divisi: wakilMember.divisi || "-" } }
         });
         ops.push({
-          type: "update",
-          ref: doc(db, "members", wakilMember.nik),
-          data: {
-            [`mewakiliList.${nik}`]: {
-              nik: member.nik,
-              nama: member.nama,
-              divisi: member.divisi || "-",
-              waktu: waktuDaftar
-            }
-          }
+          type: "update", ref: doc(db, "members", wakilMember.nik),
+          data: { [`mewakiliList.${nik}`]: { nik: member.nik, nama: member.nama, divisi: member.divisi || "-", waktu: waktuDaftar } }
         });
         appliedWakil++;
       } else {
@@ -2091,24 +2175,15 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
     });
 
     if (!ops.length) {
-      fb.innerHTML = `<div style="background:#fef3c7; border:1.5px solid #f59e0b; padding:10px 12px; border-radius:8px; color:#92400e; font-size:0.88rem;">
-        ⚠️ Tidak ada data registrasi yang diterapkan.<br/>
-        • NIK tidak ada di master: <strong>${skippedNotFound}</strong> | Status/Wakil tidak valid: <strong>${skippedInvalid}</strong>
-      </div>`;
+      fb.innerHTML = `<div style="background:#fef3c7; border:1.5px solid #f59e0b; padding:10px; border-radius:8px;">⚠️ Tidak ada data registrasi yang diterapkan.</div>`;
       return;
     }
 
-    btn.textContent = `⏳ Mengunggah registrasi...`;
     await commitInChunks(ops);
     fileInput.value = "";
-
-    fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px 12px; border-radius:8px; color:#14532d; font-size:0.88rem;">
-      ✅ Registrasi diterapkan! Hadir: <strong>${appliedHadir}</strong> | Mewakilkan: <strong>${appliedWakil}</strong><br/>
-      <span class="small">Dilewati — Tidak ada di master: <strong>${skippedNotFound}</strong> | Status/Wakil tidak valid: <strong>${skippedInvalid}</strong></span>
-    </div>`;
-
+    fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px; border-radius:8px;">✅ Hadir: <strong>${appliedHadir}</strong> | Mewakilkan: <strong>${appliedWakil}</strong> (Dilewati: ${skippedNotFound + skippedInvalid})</div>`;
+    await loadRegisteredParticipantsAdmin();
     await loadPresensiData();
-    await loadMasterStats();
   } catch (err) {
     fb.innerHTML = `<p class="small text-danger">Gagal upload registrasi: ${escapeHtml(err.message)}</p>`;
   } finally {
@@ -2117,24 +2192,17 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
   }
 });
 
-// ==================== 3. UPLOAD MANUAL BACKUP PRESENSI (HANYA YANG SUDAH REGISTRASI) ====================
+// ==================== 3. UPLOAD MANUAL PRESENSI ====================
 document.getElementById("btnUploadManualPresensi")?.addEventListener("click", async () => {
   const btn = document.getElementById("btnUploadManualPresensi");
   const fileInput = document.getElementById("fileUploadManualPresensi");
   const fb = document.getElementById("uploadPresensiFeedback");
   const file = fileInput?.files?.[0];
-
-  if (!file) {
-    fb.innerHTML = `<p class="small text-danger">Pilih file Excel backup presensi terlebih dahulu.</p>`;
-    return;
-  }
-  if (typeof XLSX === "undefined") {
-    return alert("Library XLSX (SheetJS) belum termuat di halaman HTML.");
-  }
+  if (!file) { fb.innerHTML = `<p class="small text-danger">Pilih file Excel backup presensi terlebih dahulu.</p>`; return; }
+  if (typeof XLSX === "undefined") return alert("Library XLSX (SheetJS) belum termuat.");
 
   btn.disabled = true;
   btn.textContent = "⏳ Membaca Excel...";
-  fb.innerHTML = `<p class="small muted">Memeriksa data registrasi anggota...</p>`;
 
   try {
     const existingSnap = await getDocs(collection(db, "members"));
@@ -2144,66 +2212,32 @@ document.getElementById("btnUploadManualPresensi")?.addEventListener("click", as
     const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
     const ops = [];
-    const defaultWaktu = new Date().toLocaleTimeString("id-ID", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit"
-    });
-
-    let appliedCount = 0;
-    let skippedNotFound = 0;
-    let skippedNotRegistered = 0;
+    const defaultWaktu = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    let appliedCount = 0, skippedNotFound = 0, skippedNotRegistered = 0;
 
     rows.forEach((r) => {
       const clean = {};
-      Object.keys(r).forEach((k) => {
-        clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k];
-      });
-
+      Object.keys(r).forEach((k) => { clean[String(k).trim().toUpperCase().replace(/\s+/g, " ")] = r[k]; });
       const nik = normalizeNik(clean.NIK || clean["NO INDUK"] || clean["NO. INDUK"] || clean["NO_INDUK"]);
       if (!nik) return;
-
       const member = existingMap[nik];
-      if (!member) {
-        skippedNotFound++;
-        return;
-      }
-
-      if (member.status !== "hadir") {
-        skippedNotRegistered++;
-        return;
-      }
+      if (!member) { skippedNotFound++; return; }
+      if (member.status !== "hadir") { skippedNotRegistered++; return; }
 
       const waktuHadir = String(clean.WAKTU || clean["WAKTU HADIR"] || defaultWaktu).trim();
-      ops.push({
-        type: "update",
-        ref: doc(db, "members", nik),
-        data: { checkedIn: true, hadir: true, waktuHadir }
-      });
+      ops.push({ type: "update", ref: doc(db, "members", nik), data: { checkedIn: true, hadir: true, waktuHadir } });
       appliedCount++;
     });
 
     if (!ops.length) {
-      fb.innerHTML = `<div style="background:#fef3c7; border:1.5px solid #f59e0b; padding:10px 12px; border-radius:8px; color:#92400e; font-size:0.88rem;">
-        ⚠️ Tidak ada data presensi yang diterapkan.<br/>
-        • Belum registrasi Hadir / Diwakilkan (dilewati): <strong>${skippedNotRegistered}</strong><br/>
-        • NIK tidak ditemukan di master (dilewati): <strong>${skippedNotFound}</strong>
-      </div>`;
+      fb.innerHTML = `<div style="background:#fef3c7; border:1.5px solid #f59e0b; padding:10px; border-radius:8px;">⚠️ Tidak ada presensi yang diterapkan. (Belum registrasi Hadir: ${skippedNotRegistered})</div>`;
       return;
     }
-
-    btn.textContent = `⏳ Mengunggah ${ops.length} presensi...`;
-    fb.innerHTML = `<p class="small muted">Mengunggah <strong>${ops.length}</strong> data presensi ke server...</p>`;
 
     await commitInChunks(ops);
     doorprizePoolCache = null;
     fileInput.value = "";
-
-    fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px 12px; border-radius:8px; color:#14532d; font-size:0.88rem;">
-      ✅ Berhasil menerapkan presensi untuk <strong>${appliedCount}</strong> anggota!<br/>
-      <span class="small">Dilewati — Belum registrasi Hadir: <strong>${skippedNotRegistered}</strong> | NIK tidak ada di master: <strong>${skippedNotFound}</strong></span>
-    </div>`;
-
+    fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px; border-radius:8px;">✅ Berhasil menerapkan presensi untuk <strong>${appliedCount}</strong> anggota!</div>`;
     await loadPresensiData();
     await loadMasterStats();
   } catch (err) {
@@ -2214,7 +2248,7 @@ document.getElementById("btnUploadManualPresensi")?.addEventListener("click", as
   }
 });
 
-// ==================== 4. HAPUS & RESET MASTER / PRESENSI (WAJIB PASSWORD ADMIN) ====================
+// ==================== 4. HAPUS & RESET MASTER / PRESENSI ====================
 document.getElementById("btnDeleteSingleMember")?.addEventListener("click", async () => {
   const nik = normalizeNik(document.getElementById("delSingleNik").value);
   if (!nik) return alert("Masukkan NIK anggota yang akan dihapus.");
@@ -2226,6 +2260,7 @@ document.getElementById("btnDeleteSingleMember")?.addEventListener("click", asyn
   doorprizePoolCache = null;
   await loadMasterStats();
   await loadMembersAccountTable();
+  await loadRegisteredParticipantsAdmin();
   alert(`✓ Anggota NIK ${nik} berhasil dihapus.`);
 });
 
@@ -2243,6 +2278,7 @@ document.getElementById("btnDeleteAllMembers")?.addEventListener("click", async 
   doorprizePoolCache = null;
   await loadMasterStats();
   await loadMembersAccountTable();
+  await loadRegisteredParticipantsAdmin();
   alert("✓ Seluruh data master anggota berhasil dihapus.");
 });
 
@@ -2251,8 +2287,7 @@ async function resetAllPresensiHandler() {
   if (!(await verifyAdminPassword("mereset semua data presensi hari-H"))) return;
   const snap = await getDocs(collection(db, "members"));
   const ops = snap.docs.map((d) => ({
-    type: "update",
-    ref: d.ref,
+    type: "update", ref: d.ref,
     data: { checkedIn: false, hadir: false, waktuHadir: "", bingkisanTaken: false, waktuBingkisan: "" }
   }));
   await commitInChunks(ops);
@@ -2436,49 +2471,13 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
     const remainingPool = [...pool];
     const pairedResults = [];
 
-    try {
-      const metaSnap = await getDoc(doc(db, "app_meta", "sync_map"));
-      const metaEntries = metaSnap.exists() ? (metaSnap.data().entries || {}) : {};
-
-      for (const [k, v] of Object.entries(metaEntries)) {
-        const refKey = String(k || "").trim();
-        if (!refKey) continue;
-
-        const paddedKey = refKey.padStart(6, "0");
-        const mIdx = remainingPool.findIndex((m) => {
-          const idVal = String(m.nik || "").trim();
-          return idVal === refKey || idVal.padStart(6, "0") === paddedKey;
-        });
-
-        const sIdx = availableSlots.findIndex((s) =>
-          s.hadiah.toLowerCase().includes(String(v).trim().toLowerCase())
-        );
-
-        if (mIdx !== -1 && sIdx !== -1) {
-          const [slotItem] = availableSlots.splice(sIdx, 1);
-          const [poolItem] = remainingPool.splice(mIdx, 1);
-          pairedResults.push({ member: poolItem, slot: slotItem });
-        }
-      }
-    } catch {
-      // Lanjut normal jika tidak tersedia
-    }
-
     for (let i = remainingPool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [remainingPool[i], remainingPool[j]] = [remainingPool[j], remainingPool[i]];
     }
 
     for (let i = 0; i < availableSlots.length; i++) {
-      pairedResults.push({
-        member: remainingPool[i],
-        slot: availableSlots[i]
-      });
-    }
-
-    for (let i = pairedResults.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pairedResults[i], pairedResults[j]] = [pairedResults[j], pairedResults[i]];
+      pairedResults.push({ member: remainingPool[i], slot: availableSlots[i] });
     }
 
     const ops = [];
@@ -2488,16 +2487,8 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
 
     for (const { member: m, slot: s } of pairedResults) {
       const rec = {
-        nik: m.nik,
-        nama: m.nama,
-        divisi: m.divisi || "-",
-        batch: s.batch,
-        hadiah: s.hadiah,
-        gambar: s.gambar,
-        prizeId: s.prizeId,
-        claimed: false,
-        claimedTime: "",
-        waktu
+        nik: m.nik, nama: m.nama, divisi: m.divisi || "-", batch: s.batch,
+        hadiah: s.hadiah, gambar: s.gambar, prizeId: s.prizeId, claimed: false, claimedTime: "", waktu
       };
       winnersOut.push(rec);
       prizeInc[s.prizeId] = (prizeInc[s.prizeId] || 0) + 1;
@@ -2509,23 +2500,11 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
     });
 
     ops.push({
-      type: "set",
-      ref: doc(db, "doorprize", "liveState"),
-      data: {
-        status: "batch_winners",
-        batch: selectedBatch,
-        hadiah: `Pemenang ${selectedBatch} (${winnersOut.length} Orang)`,
-        gambar: prizeSlots[0].gambar || "",
-        winners: winnersOut
-      }
+      type: "set", ref: doc(db, "doorprize", "liveState"),
+      data: { status: "batch_winners", batch: selectedBatch, hadiah: `Pemenang ${selectedBatch} (${winnersOut.length} Orang)`, gambar: prizeSlots[0].gambar || "", winners: winnersOut }
     });
 
-    ops.push({
-      type: "set",
-      ref: doc(db, "stats", "summary"),
-      data: { winnerCount: increment(winnersOut.length) },
-      options: { merge: true }
-    });
+    ops.push({ type: "set", ref: doc(db, "stats", "summary"), data: { winnerCount: increment(winnersOut.length) }, options: { merge: true } });
 
     await commitInChunks(ops);
     await loadDoorprizeAdmin();
@@ -2537,7 +2516,6 @@ document.getElementById("btnStartDraw")?.addEventListener("click", async () => {
 
 // ==================== MODE FULL SCREEN LAYAR PANGGUNG ====================
 const btnToggleStageFs = document.getElementById("btnToggleStageFullscreen");
-
 function updateStageFullscreenBtnLabel() {
   if (!btnToggleStageFs) return;
   const isFs = document.body.classList.contains("stage-fullscreen");
@@ -2547,20 +2525,15 @@ function updateStageFullscreenBtnLabel() {
 btnToggleStageFs?.addEventListener("click", async () => {
   const isActive = document.body.classList.toggle("stage-fullscreen");
   updateStageFullscreenBtnLabel();
-
   try {
-    if (isActive && document.documentElement.requestFullscreen) {
-      await document.documentElement.requestFullscreen();
-    } else if (!isActive && document.fullscreenElement) {
-      await document.exitFullscreen();
-    }
+    if (isActive && document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    else if (!isActive && document.fullscreenElement) await document.exitFullscreen();
   } catch (err) {
     console.warn("Browser fullscreen API tidak tersedia:", err);
   }
 });
 
-const btnStageDraw = document.getElementById("btnStageStartDraw");
-btnStageDraw?.addEventListener("click", () => {
+document.getElementById("btnStageStartDraw")?.addEventListener("click", () => {
   if (!isAdminUser || isDrawing) return;
   document.getElementById("btnStartDraw")?.click();
 });
