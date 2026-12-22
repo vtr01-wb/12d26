@@ -360,6 +360,18 @@
             <h3 class="card-title">&#128196; Materi &amp; Tata Tertib Rapat Anggota Tahunan</h3>
             <button type="button" onclick="loadMaterialsData()" class="btn btn-sm btn-outline">&#8635; Segarkan</button>
           </div>
+
+          <!-- Dropdown khusus HP (otomatis tersembunyi di desktop via CSS) -->
+          <select id="materiMobileSelect" class="form-control materi-mobile-select" onchange="pilihMateriMobile(this.value)">
+            <option value="ALL">Semua Dokumen</option>
+            <option value="Tata Tertib RAT">Tata Tertib RAT</option>
+            <option value="LPJ Pengurus">LPJ Pengurus</option>
+            <option value="Laporan Pengawas">Laporan Pengawas</option>
+            <option value="RK &amp; RAPB">RK &amp; RAPB</option>
+            <option value="Dokumen Lainnya">Dokumen Lainnya</option>
+          </select>
+
+          <!-- Deretan tombol filter khusus Desktop (otomatis tersembunyi di HP via CSS) -->
           <div id="categoryFilterBar" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;">
             <button type="button" class="btn btn-sm btn-primary" data-cat="ALL">Semua Dokumen</button>
             <button type="button" class="btn btn-sm btn-outline" data-cat="Tata Tertib RAT">Tata Tertib RAT</button>
@@ -368,6 +380,7 @@
             <button type="button" class="btn btn-sm btn-outline" data-cat="RK &amp; RAPB">RK &amp; RAPB</button>
             <button type="button" class="btn btn-sm btn-outline" data-cat="Dokumen Lainnya">Dokumen Lainnya</button>
           </div>
+
           <div id="materiGroupedContainer">
             <p class="muted">Memuat dokumen materi &amp; tata tertib...</p>
           </div>
@@ -912,7 +925,7 @@
           </div>
         </div>
 
-        <!-- URUTAN 1: PUSAT DOWNLOAD LAPORAN EXCEL & REKAP RAT (DI ATAS PESERTA DAFTAR RAT) -->
+        <!-- URUTAN 1: PUSAT DOWNLOAD LAPORAN EXCEL & REKAP RAT -->
         <div class="card">
           <div class="card-header">
             <div>
@@ -930,7 +943,7 @@
           </div>
         </div>
 
-        <!-- URUTAN 2: TABEL PESERTA YANG SUDAH DAFTAR RAT (DI ATAS MANAJEMEN AKUN, 50 PER HALAMAN) -->
+        <!-- URUTAN 2: TABEL PESERTA YANG SUDAH DAFTAR RAT -->
         <div class="card">
           <div class="card-header">
             <div>
@@ -976,7 +989,7 @@
           </div>
         </div>
 
-        <!-- URUTAN 3 (PALING BAWAH): MANAJEMEN AKUN LOGIN & KONTAK ANGGOTA (50 PER HALAMAN) -->
+        <!-- URUTAN 3: MANAJEMEN AKUN LOGIN & KONTAK ANGGOTA -->
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">&#128273; Manajemen Akun Login &amp; Kontak Anggota</h3>
