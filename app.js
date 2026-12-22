@@ -1,7 +1,9 @@
 import { auth, db, CLOUDINARY_CONFIG, initGlobalAuth } from "./firebase-config.js";
 import {
   signInWithEmailAndPassword,
-  signOut
+  signOut,
+  EmailAuthProvider,
+  reauthenticateWithCredential
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   doc,
@@ -138,6 +140,28 @@ async function commitInChunks(operations) {
     promises.push(batch.commit());
   }
   await Promise.all(promises);
+}
+
+// ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS 4 AKSI HAPUS/RESET) ====================
+async function verifyAdminPassword(actionLabel = "menghapus data ini") {
+  const user = auth.currentUser;
+  if (!isAdminUser || !user || !user.email) {
+    alert("Akses ditolak: Anda harus login sebagai Admin.");
+    return false;
+  }
+  const pass = prompt(`🔐 KONFIRMASI KEAMANAN\nMasukkan password Admin (${user.email}) untuk ${actionLabel}:`);
+  if (!pass) {
+    alert("Aksi dibatalkan.");
+    return false;
+  }
+  try {
+    const credential = EmailAuthProvider.credential(user.email, pass);
+    await reauthenticateWithCredential(user, credential);
+    return true;
+  } catch {
+    alert("❌ Password Admin salah! Aksi dibatalkan.");
+    return false;
+  }
 }
 
 // ==================== CLOUDINARY UPLOAD ====================
@@ -1325,10 +1349,12 @@ document.getElementById("btnStandbyDraw")?.addEventListener("click", async () =>
   });
 });
 
+// [WAJIB PASSWORD ADMIN] Reset Doorprize
 document.getElementById("btnResetBatchDoorprize")?.addEventListener("click", async () => {
   const val = document.getElementById("selectResetBatch")?.value;
   if (!val || val === "none") return alert("Pilih batch yang akan direset terlebih dahulu.");
   if (!confirm(val === "ALL" ? "Reset SEMUA pemenang doorprize & hapus BATCH TAMBAHAN?" : `Reset semua pemenang pada ${val}?`)) return;
+  if (!(await verifyAdminPassword(val === "ALL" ? "mereset SEMUA data doorprize" : `mereset ${val}`))) return;
 
   const EXTRA_BATCH_NAME = "BATCH TAMBAHAN";
   const ops = [];
@@ -2182,11 +2208,12 @@ document.getElementById("btnUploadManualPresensi")?.addEventListener("click", as
   }
 });
 
-// ==================== 4. HAPUS & RESET MASTER / PRESENSI ====================
+// ==================== 4. HAPUS & RESET MASTER / PRESENSI (WAJIB PASSWORD ADMIN) ====================
 document.getElementById("btnDeleteSingleMember")?.addEventListener("click", async () => {
   const nik = normalizeNik(document.getElementById("delSingleNik").value);
   if (!nik) return alert("Masukkan NIK anggota yang akan dihapus.");
   if (!confirm(`Hapus data anggota NIK ${nik}?`)) return;
+  if (!(await verifyAdminPassword(`menghapus anggota NIK ${nik}`))) return;
   await deleteDoc(doc(db, "members", nik));
   document.getElementById("delSingleNik").value = "";
   clearMembersIndexCache();
@@ -2198,6 +2225,7 @@ document.getElementById("btnDeleteSingleMember")?.addEventListener("click", asyn
 
 document.getElementById("btnDeleteAllMembers")?.addEventListener("click", async () => {
   if (!confirm("PERINGATAN: Hapus SELURUH data master anggota? Tindakan ini tidak dapat dibatalkan!")) return;
+  if (!(await verifyAdminPassword("MENGHAPUS SELURUH data master anggota"))) return;
   const snap = await getDocs(collection(db, "members"));
   const ops = snap.docs.map((d) => ({ type: "delete", ref: d.ref }));
   await commitInChunks(ops);
@@ -2214,6 +2242,7 @@ document.getElementById("btnDeleteAllMembers")?.addEventListener("click", async 
 
 async function resetAllPresensiHandler() {
   if (!confirm("Reset semua status presensi hari-H dan bingkisan?")) return;
+  if (!(await verifyAdminPassword("mereset semua data presensi hari-H"))) return;
   const snap = await getDocs(collection(db, "members"));
   const ops = snap.docs.map((d) => ({
     type: "update",
