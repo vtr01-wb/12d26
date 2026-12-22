@@ -958,7 +958,6 @@ document.getElementById("btnBatalWakil")?.addEventListener("click", () => {
   document.getElementById("inputCariWakil").focus();
 });
 
-// ==================== SIMPAN KONFIRMASI DIWAKILKAN (FIXED) ====================
 document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async () => {
   if (!verifiedMember || !verifiedMember.nik) {
     return showRegMessage("Sesi data anggota Anda tidak terbaca. Silakan segarkan (refresh) halaman.", true);
@@ -1042,7 +1041,7 @@ function renderMySummary(m, heldProxies = []) {
   }
 }
 
-// ==================== 3. MATERI RAT ====================
+// ==================== 3. MATERI RAT (DROPDOWN SAJA) ====================
 const CATEGORY_ORDER = ["Tata Tertib RAT", "LPJ Pengurus", "Laporan Pengawas", "RK & RAPB", "Dokumen Lainnya"];
 
 window.loadMaterialsData = async () => {
@@ -1097,24 +1096,12 @@ function renderMaterials() {
 
 function applyMateriCategoryFilter(cat) {
   selectedCategory = cat || "ALL";
-
-  document.querySelectorAll("#categoryFilterBar button").forEach((b) => {
-    b.className = b.dataset.cat === selectedCategory ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
-  });
-
   const mobileSelect = document.getElementById("materiMobileSelect");
   if (mobileSelect && mobileSelect.value !== selectedCategory) {
     mobileSelect.value = selectedCategory;
   }
-
   renderMaterials();
 }
-
-document.querySelectorAll("#categoryFilterBar button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    applyMateriCategoryFilter(btn.dataset.cat);
-  });
-});
 
 document.getElementById("materiMobileSelect")?.addEventListener("change", (e) => {
   applyMateriCategoryFilter(e.target.value);
