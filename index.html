@@ -737,7 +737,7 @@
                 <input type="text" id="admSambutan" class="form-control" />
               </div>
               <div class="form-group">
-                <label>Rundown Acara (1 baris per agenda)</label>
+                <label>Rundown Acara (1 baris per agenda — kosongkan untuk menghapus)</label>
                 <textarea id="admRundown" class="form-control" rows="4"></textarea>
               </div>
               <div class="grid-2">
@@ -833,6 +833,61 @@
           </div>
 
           <p class="small mt-1" id="masterStatsInfo" style="font-weight:700;">Memuat statistik database...</p>
+        </div>
+
+        <!-- TAMBAHAN BARU: PUSAT DOWNLOAD LAPORAN EXCEL & REKAP RAT -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">&#128229; Pusat Download Laporan Excel &amp; Rekap RAT</h3>
+              <p class="small muted">Unduh data master, status registrasi, presensi, bingkisan, dan doorprize.</p>
+            </div>
+            <button type="button" onclick="loadRegisteredParticipantsAdmin()" class="btn btn-sm btn-outline">&#8635; Refresh Data</button>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnExpMasterAnggota">1. Download Master Anggota</button>
+            <button type="button" class="btn btn-success btn-sm" id="btnExpStatusRegistrasi">2. Download Sudah &amp; Belum Registrasi</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnExpSudahPresensi">3. Download Sudah Presensi</button>
+            <button type="button" class="btn btn-accent btn-sm" id="btnExpStatusBingkisan">4. Download Bingkisan (Sudah &amp; Belum)</button>
+            <button type="button" class="btn btn-gold-cta btn-sm" id="btnExpStatusDoorprize" style="width:auto;">5. Download Doorprize (Sudah &amp; Belum)</button>
+          </div>
+        </div>
+
+        <!-- TAMBAHAN BARU: TABEL PESERTA YANG SUDAH DAFTAR RAT -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">&#128203; Peserta yang Sudah Daftar RAT</h3>
+              <span class="badge badge-success mt-1" id="admRegCountBadge">0 Peserta Terdaftar</span>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <select id="filterAdmRegistered" class="form-control" style="width:auto;">
+                <option value="all">Semua (Hadir &amp; Diwakilkan)</option>
+                <option value="hadir">Hadir Sendiri</option>
+                <option value="mewakilkan">Diwakilkan (Kuasa)</option>
+              </select>
+              <input type="text" id="searchAdmRegistered" class="form-control" placeholder="Cari NIK / Nama / Divisi..." style="width:220px;" />
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>No</th>
+                  <th>NIK</th>
+                  <th>Nama</th>
+                  <th>Divisi</th>
+                  <th>No. HP</th>
+                  <th>Status Daftar</th>
+                  <th>CDT / Wakil</th>
+                  <th>Waktu Daftar</th>
+                </tr>
+              </thead>
+              <tbody id="adminRegisteredTableBody">
+                <tr><td colspan="8" class="text-center muted">Memuat data peserta...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div class="card">
@@ -1002,7 +1057,7 @@
   </div>
 
   <!-- Logika Utama (Cloud Firestore + Cloudinary) -->
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=3"></script>
 
   <!-- PWA Service Worker & Tombol Install Aplikasi -->
   <script>
