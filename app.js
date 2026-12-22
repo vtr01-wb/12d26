@@ -41,6 +41,11 @@ let bingkisanEligibleMembers = [];
 let doorprizePoolCache = null;
 let isDrawing = false;
 
+// ==================== STATE PAGINATION (50 PER HALAMAN) ====================
+const ITEMS_PER_PAGE = 50;
+let admRegCurrentPage = 1;
+let admAkunCurrentPage = 1;
+
 const MEMBER_SESSION_KEY = "kkubsai_member_session";
 const WAKIL_CACHE_KEY = "rat_members_index_cache";
 
@@ -63,6 +68,25 @@ function getLoggedMember() {
 
 function isAnyUserAuthenticated() {
   return Boolean(getLoggedMember() || isAdminUser);
+}
+
+function updatePaginationUI({ total, page, infoId, numId, prevId, nextId }) {
+  const totalPages = Math.max(1, Math.ceil(total / ITEMS_PER_PAGE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = total === 0 ? 0 : (safePage - 1) * ITEMS_PER_PAGE + 1;
+  const end = Math.min(safePage * ITEMS_PER_PAGE, total);
+
+  const infoEl = document.getElementById(infoId);
+  const numEl = document.getElementById(numId);
+  const prevBtn = document.getElementById(prevId);
+  const nextBtn = document.getElementById(nextId);
+
+  if (infoEl) infoEl.textContent = `Menampilkan ${start} - ${end} dari ${total} data`;
+  if (numEl) numEl.textContent = `Hal ${safePage} / ${totalPages}`;
+  if (prevBtn) prevBtn.disabled = safePage <= 1;
+  if (nextBtn) nextBtn.disabled = safePage >= totalPages;
+
+  return safePage;
 }
 
 // ==================== CACHE INDEKS RINGKAS (1 READ SAJA!) ====================
@@ -1739,9 +1763,11 @@ async function loadMasterStats() {
     `Total Terdaftar Master: <span class="text-success">${st.totalCount || 0} Anggota</span> &bull; Hadir Fisik: ${st.hadirFisikCount || 0} &bull; Suara Kuorum: ${st.hadirCount || 0}`;
 }
 
+// ==================== MANAJEMEN AKUN LOGIN (50 PER HALAMAN) ====================
 window.loadMembersAccountTable = async () => {
   const snap = await getDocs(collection(db, "members"));
   allAdminAccountsList = snap.docs.map((d) => d.data());
+  admAkunCurrentPage = 1;
   renderAdminAkunTable();
 };
 
@@ -1750,19 +1776,38 @@ function renderAdminAkunTable() {
   if (!tbody) return;
   const q = (document.getElementById("searchAkunAnggota")?.value || "").trim().toLowerCase();
   const filtered = allAdminAccountsList.filter((m) =>
-    !q || m.nik.toLowerCase().includes(q) || m.nama.toLowerCase().includes(q) || (m.divisi || "").toLowerCase().includes(q) || (m.noHp || "").toLowerCase().includes(q)
+    !q ||
+    String(m.nik || "").toLowerCase().includes(q) ||
+    String(m.nama || "").toLowerCase().includes(q) ||
+    String(m.divisi || "").toLowerCase().includes(q) ||
+    String(m.noHp || "").toLowerCase().includes(q) ||
+    String(m.username || "").toLowerCase().includes(q)
   );
+
+  admAkunCurrentPage = updatePaginationUI({
+    total: filtered.length,
+    page: admAkunCurrentPage,
+    infoId: "admAkunPageInfo",
+    numId: "admAkunPageNum",
+    prevId: "btnAdmAkunPrev",
+    nextId: "btnAdmAkunNext"
+  });
+
   if (!filtered.length) {
     tbody.innerHTML = `<tr><td colspan="9" class="text-center muted">Tidak ada data.</td></tr>`;
     return;
   }
-  tbody.innerHTML = filtered.slice(0, 120).map((m, idx) => {
+
+  const startIdx = (admAkunCurrentPage - 1) * ITEMS_PER_PAGE;
+  const pageItems = filtered.slice(startIdx, startIdx + ITEMS_PER_PAGE);
+
+  tbody.innerHTML = pageItems.map((m, idx) => {
     const uname = m.username || m.nik;
     const pass = m.password || m.kode || m.nik;
     const isCustom = uname !== m.nik || pass !== m.nik;
     return `
       <tr>
-        <td>${idx + 1}</td>
+        <td>${startIdx + idx + 1}</td>
         <td><strong>${escapeHtml(m.nik)}</strong></td>
         <td>${escapeHtml(m.nama)}</td>
         <td>${escapeHtml(m.divisi || "-")}</td>
@@ -1776,7 +1821,20 @@ function renderAdminAkunTable() {
   }).join("");
 }
 
-document.getElementById("searchAkunAnggota")?.addEventListener("input", renderAdminAkunTable);
+document.getElementById("searchAkunAnggota")?.addEventListener("input", () => {
+  admAkunCurrentPage = 1;
+  renderAdminAkunTable();
+});
+document.getElementById("btnAdmAkunPrev")?.addEventListener("click", () => {
+  if (admAkunCurrentPage > 1) {
+    admAkunCurrentPage--;
+    renderAdminAkunTable();
+  }
+});
+document.getElementById("btnAdmAkunNext")?.addEventListener("click", () => {
+  admAkunCurrentPage++;
+  renderAdminAkunTable();
+});
 
 window.resetSingleMemberAccount = async (nik) => {
   if (!confirm(`Reset Username & Password NIK ${nik} kembali ke ${nik}?`)) return;
@@ -1785,10 +1843,11 @@ window.resetSingleMemberAccount = async (nik) => {
   alert(`✓ Akun NIK ${nik} berhasil direset.`);
 };
 
-// ==================== TABEL PESERTA SUDAH DAFTAR RAT DI MANAGEMENT ADMIN ====================
+// ==================== TABEL PESERTA SUDAH DAFTAR RAT (50 PER HALAMAN) ====================
 window.loadRegisteredParticipantsAdmin = async () => {
   const members = await fetchAllMembersFresh();
   adminRegisteredList = members.filter((m) => m.status === "hadir" || m.status === "mewakilkan");
+  admRegCurrentPage = 1;
   renderAdminRegisteredTable();
 };
 
@@ -1815,14 +1874,26 @@ function renderAdminRegisteredTable() {
     badge.textContent = `${adminRegisteredList.length} Terdaftar (${hCount} Hadir • ${wCount} Diwakilkan)`;
   }
 
+  admRegCurrentPage = updatePaginationUI({
+    total: filtered.length,
+    page: admRegCurrentPage,
+    infoId: "admRegPageInfo",
+    numId: "admRegPageNum",
+    prevId: "btnAdmRegPrev",
+    nextId: "btnAdmRegNext"
+  });
+
   if (!filtered.length) {
     tbody.innerHTML = `<tr><td colspan="8" class="text-center muted">Belum ada peserta yang mendaftar RAT.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = filtered.slice(0, 200).map((m, idx) => `
+  const startIdx = (admRegCurrentPage - 1) * ITEMS_PER_PAGE;
+  const pageItems = filtered.slice(startIdx, startIdx + ITEMS_PER_PAGE);
+
+  tbody.innerHTML = pageItems.map((m, idx) => `
     <tr>
-      <td>${idx + 1}</td>
+      <td>${startIdx + idx + 1}</td>
       <td><strong>${escapeHtml(m.nik)}</strong></td>
       <td>${escapeHtml(m.nama)}</td>
       <td>${escapeHtml(m.divisi || "-")}</td>
@@ -1838,8 +1909,24 @@ function renderAdminRegisteredTable() {
   `).join("");
 }
 
-document.getElementById("filterAdmRegistered")?.addEventListener("change", renderAdminRegisteredTable);
-document.getElementById("searchAdmRegistered")?.addEventListener("input", renderAdminRegisteredTable);
+document.getElementById("filterAdmRegistered")?.addEventListener("change", () => {
+  admRegCurrentPage = 1;
+  renderAdminRegisteredTable();
+});
+document.getElementById("searchAdmRegistered")?.addEventListener("input", () => {
+  admRegCurrentPage = 1;
+  renderAdminRegisteredTable();
+});
+document.getElementById("btnAdmRegPrev")?.addEventListener("click", () => {
+  if (admRegCurrentPage > 1) {
+    admRegCurrentPage--;
+    renderAdminRegisteredTable();
+  }
+});
+document.getElementById("btnAdmRegNext")?.addEventListener("click", () => {
+  admRegCurrentPage++;
+  renderAdminRegisteredTable();
+});
 
 // ==================== PUSAT DOWNLOAD LAPORAN EXCEL (5 LAPORAN) ====================
 document.getElementById("btnExpMasterAnggota")?.addEventListener("click", async () => {
