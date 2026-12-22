@@ -169,7 +169,7 @@ async function fetchAllMembersFresh() {
   return snap.docs.map((d) => d.data());
 }
 
-// ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS 4 AKSI HAPUS/RESET) ====================
+// ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS AKSI HAPUS/RESET) ====================
 async function verifyAdminPassword(actionLabel = "menghapus data ini") {
   const user = auth.currentUser;
   if (!isAdminUser || !user || !user.email) {
@@ -752,7 +752,7 @@ async function loadLoggedMemberRegistration(nik) {
 
   verifiedMember = snap.data();
   const status = verifiedMember.status || "";
-  const heldProxies = Object.values(verifiedMember.mewakiliList || {});
+  const heldProxies = Object.values(verifiedMember.mewakiliList || {}).filter(Boolean);
 
   document.getElementById("verNik").textContent = verifiedMember.nik;
   document.getElementById("verNama").textContent = verifiedMember.nama;
@@ -811,7 +811,8 @@ document.getElementById("btnBatalHadir")?.addEventListener("click", () => {
 });
 
 document.getElementById("btnConfirmHadir")?.addEventListener("click", async () => {
-  if (!verifiedMember) return;
+  if (!verifiedMember || !verifiedMember.nik) return;
+  const mNik = verifiedMember.nik;
   const cleanNoHp = document.getElementById("inputHadirNoHp").value.trim().replace(/[\s\-()]/g, "");
   const isCdt = document.getElementById("selectHadirCdt").value;
 
@@ -825,14 +826,14 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
 
   try {
     const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-    await updateDoc(doc(db, "members", verifiedMember.nik), {
+    await updateDoc(doc(db, "members", mNik), {
       status: "hadir",
       noHp: cleanNoHp,
       isCdt,
       waktuDaftar
     });
     await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
-    await loadLoggedMemberRegistration(verifiedMember.nik);
+    await loadLoggedMemberRegistration(mNik);
     showRegMessage("✓ Pendaftaran RAT berhasil disimpan!");
   } catch (err) {
     showRegMessage("Gagal menyimpan: " + err.message, true);
@@ -872,7 +873,7 @@ async function cariWakilAction() {
       return;
     }
     const m = snap.data();
-    if (m.nik === verifiedMember.nik) {
+    if (verifiedMember && m.nik === verifiedMember.nik) {
       resBox.innerHTML = `<p class="small text-danger">Tidak dapat mewakili diri sendiri.</p>`;
       return;
     }
@@ -885,7 +886,7 @@ async function cariWakilAction() {
   try {
     const list = await getMembersIndexCache();
     const matches = list.filter((m) => {
-      if (m.nik === verifiedMember.nik) return false;
+      if (verifiedMember && m.nik === verifiedMember.nik) return false;
       return String(m.nik || "").toLowerCase().includes(keyword) ||
              String(m.nama || "").toLowerCase().includes(keyword);
     });
@@ -932,7 +933,7 @@ window.pilihWakilDariHasil = async (nik) => {
 };
 
 function tampilkanWakilTerpilih(m) {
-  const countHeld = Object.keys(m.mewakiliList || {}).length;
+  const countHeld = Object.values(m.mewakiliList || {}).filter(Boolean).length;
   selectedWakil = m;
 
   document.getElementById("selectedWakilBox").classList.remove("hidden");
@@ -957,32 +958,56 @@ document.getElementById("btnBatalWakil")?.addEventListener("click", () => {
   document.getElementById("inputCariWakil").focus();
 });
 
+// ==================== SIMPAN KONFIRMASI DIWAKILKAN (FIXED) ====================
 document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async () => {
-  if (!verifiedMember || !selectedWakil) return alert("Pilih wakil terlebih dahulu.");
+  if (!verifiedMember || !verifiedMember.nik) {
+    return showRegMessage("Sesi data anggota Anda tidak terbaca. Silakan segarkan (refresh) halaman.", true);
+  }
+  if (!selectedWakil || !selectedWakil.nik) {
+    return alert("Pilih wakil terlebih dahulu.");
+  }
+
+  // Amankan ke variabel lokal agar tidak null saat proses async berlangsung
+  const mNik = verifiedMember.nik;
+  const mNama = verifiedMember.nama || "-";
+  const mDivisi = verifiedMember.divisi || "-";
+  const wNik = selectedWakil.nik;
+  const wNama = selectedWakil.nama || "-";
+  const wDivisi = selectedWakil.divisi || "-";
+
   const btn = document.getElementById("btnConfirmTidakHadir");
   btn.disabled = true;
 
   try {
     const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-    await updateDoc(doc(db, "members", verifiedMember.nik), {
+
+    await updateDoc(doc(db, "members", mNik), {
       status: "mewakilkan",
       waktuDaftar,
-      diwakiliOleh: { nik: selectedWakil.nik, nama: selectedWakil.nama, divisi: selectedWakil.divisi || "-" }
+      diwakiliOleh: { nik: wNik, nama: wNama, divisi: wDivisi }
     });
 
-    await updateDoc(doc(db, "members", selectedWakil.nik), {
-      [`mewakiliList.${verifiedMember.nik}`]: {
-        nik: verifiedMember.nik,
-        nama: verifiedMember.nama,
-        divisi: verifiedMember.divisi || "-",
-        waktu: waktuDaftar
-      }
-    });
+    // Gunakan setDoc + merge: true agar aman jika field mewakiliList belum ada di dokumen wakil
+    await setDoc(
+      doc(db, "members", wNik),
+      {
+        mewakiliList: {
+          [mNik]: {
+            nik: mNik,
+            nama: mNama,
+            divisi: mDivisi,
+            waktu: waktuDaftar
+          }
+        }
+      },
+      { merge: true }
+    );
 
     await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
     clearMembersIndexCache();
-    await loadLoggedMemberRegistration(verifiedMember.nik);
-    showRegMessage(`✓ Berhasil! Kehadiran Anda diwakilkan kepada ${selectedWakil.nama}.`);
+
+    await loadLoggedMemberRegistration(mNik);
+    showRegMessage(`✓ Berhasil! Kehadiran Anda diwakilkan kepada ${wNama}.`);
   } catch (err) {
     showRegMessage("Gagal menyimpan: " + err.message, true);
   } finally {
@@ -1843,7 +1868,7 @@ window.resetSingleMemberAccount = async (nik) => {
   alert(`✓ Akun NIK ${nik} berhasil direset.`);
 };
 
-// ==================== TABEL PESERTA SUDAH DAFTAR RAT (50 PER HALAMAN) ====================
+// ==================== TABEL PESERTA SUDAH DAFTAR RAT (50 PER HALAMAN + HAPUS) ====================
 window.loadRegisteredParticipantsAdmin = async () => {
   const members = await fetchAllMembersFresh();
   adminRegisteredList = members.filter((m) => m.status === "hadir" || m.status === "mewakilkan");
@@ -1884,7 +1909,7 @@ function renderAdminRegisteredTable() {
   });
 
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center muted">Belum ada peserta yang mendaftar RAT.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center muted">Belum ada peserta yang mendaftar RAT.</td></tr>`;
     return;
   }
 
@@ -1905,9 +1930,72 @@ function renderAdminRegisteredTable() {
         ? `CDT: ${escapeHtml(m.isCdt || "-")}`
         : `Wakil: ${escapeHtml(m.diwakiliOleh?.nama || "-")} (${escapeHtml(m.diwakiliOleh?.nik || "-")})`}</td>
       <td class="small">${escapeHtml(m.waktuDaftar || "-")}</td>
+      <td>
+        <button type="button" class="btn btn-sm btn-danger" onclick="deleteSingleRegistration('${escapeHtml(m.nik)}')">
+          Hapus
+        </button>
+      </td>
     </tr>
   `).join("");
 }
+
+window.deleteSingleRegistration = async (nik) => {
+  const target = adminRegisteredList.find((m) => m.nik === nik);
+  const nama = target ? target.nama : nik;
+
+  if (!confirm(`Hapus data registrasi RAT untuk ${nama} (${nik})?\nAnggota akan kembali berstatus "Belum Daftar" (data master anggota tetap aman).`)) {
+    return;
+  }
+
+  if (!(await verifyAdminPassword(`menghapus registrasi RAT atas nama ${nama} (${nik})`))) {
+    return;
+  }
+
+  try {
+    const ops = [];
+
+    if (target && target.status === "mewakilkan" && target.diwakiliOleh?.nik) {
+      ops.push({
+        type: "update",
+        ref: doc(db, "members", target.diwakiliOleh.nik),
+        data: {
+          [`mewakiliList.${nik}`]: null
+        }
+      });
+    }
+
+    ops.push({
+      type: "update",
+      ref: doc(db, "members", nik),
+      data: {
+        status: "",
+        isCdt: "",
+        waktuDaftar: "",
+        diwakiliOleh: null,
+        checkedIn: false,
+        hadir: false,
+        waktuHadir: ""
+      }
+    });
+
+    ops.push({
+      type: "set",
+      ref: doc(db, "stats", "summary"),
+      data: { terdaftarRegCount: increment(-1) },
+      options: { merge: true }
+    });
+
+    await commitInChunks(ops);
+    clearMembersIndexCache();
+    doorprizePoolCache = null;
+
+    await loadRegisteredParticipantsAdmin();
+    await loadMasterStats();
+    alert(`✓ Data registrasi ${nama} (${nik}) berhasil dihapus.`);
+  } catch (err) {
+    alert("Gagal menghapus data registrasi: " + err.message);
+  }
+};
 
 document.getElementById("filterAdmRegistered")?.addEventListener("change", () => {
   admRegCurrentPage = 1;
@@ -2252,8 +2340,9 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
           data: { status: "mewakilkan", waktuDaftar, diwakiliOleh: { nik: wakilMember.nik, nama: wakilMember.nama, divisi: wakilMember.divisi || "-" } }
         });
         ops.push({
-          type: "update", ref: doc(db, "members", wakilMember.nik),
-          data: { [`mewakiliList.${nik}`]: { nik: member.nik, nama: member.nama, divisi: member.divisi || "-", waktu: waktuDaftar } }
+          type: "set", ref: doc(db, "members", wakilMember.nik),
+          data: { mewakiliList: { [nik]: { nik: member.nik, nama: member.nama, divisi: member.divisi || "-", waktu: waktuDaftar } } },
+          options: { merge: true }
         });
         appliedWakil++;
       } else {
