@@ -169,6 +169,32 @@ async function fetchAllMembersFresh() {
   return snap.docs.map((d) => d.data());
 }
 
+// ==================== SINKRONISASI COUNTER PRA-RAT (SELALU SESUAI LIST) ====================
+async function syncRegisteredCountFromMembers(membersList = null) {
+  const members = Array.isArray(membersList) ? membersList : await fetchAllMembersFresh();
+  const totalTerdaftarReg = members.filter(
+    (m) => m.status === "hadir" || m.status === "mewakilkan"
+  ).length;
+  const hadirFisikCount = members.filter(
+    (m) => m.status === "hadir" && (m.checkedIn || m.hadir)
+  ).length;
+
+  await setDoc(
+    doc(db, "stats", "summary"),
+    {
+      totalCount: members.length,
+      terdaftarRegCount: totalTerdaftarReg,
+      hadirFisikCount
+    },
+    { merge: true }
+  );
+
+  const donutRegVal = document.getElementById("donutRegVal");
+  if (donutRegVal) donutRegVal.textContent = `${totalTerdaftarReg} Orang`;
+
+  return totalTerdaftarReg;
+}
+
 // ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS AKSI HAPUS/RESET) ====================
 async function verifyAdminPassword(actionLabel = "menghapus data ini") {
   const user = auth.currentUser;
@@ -629,11 +655,16 @@ async function loadDashboardData() {
 
   if (statRes.status === "fulfilled" && statRes.value.exists()) {
     const st = statRes.value.data();
-    document.getElementById("donutRegVal").textContent = `${st.terdaftarRegCount || 0} Orang`;
-    document.getElementById("donutMateriVal").textContent = `${st.materiCount || 0} File`;
-    document.getElementById("donutWinnerVal").textContent = `${st.winnerCount || 0} Orang`;
-    document.getElementById("kpiMateriCount").textContent = `${st.materiCount || 0} Dokumen`;
-    document.getElementById("kpiQaCount").textContent = `${st.qaCount || 0} Aspirasi`;
+    const regCount = Math.max(0, Number(st.terdaftarRegCount) || 0);
+    document.getElementById("donutRegVal").textContent = `${regCount} Orang`;
+    document.getElementById("donutMateriVal").textContent = `${Math.max(0, Number(st.materiCount) || 0)} File`;
+    document.getElementById("donutWinnerVal").textContent = `${Math.max(0, Number(st.winnerCount) || 0)} Orang`;
+    document.getElementById("kpiMateriCount").textContent = `${Math.max(0, Number(st.materiCount) || 0)} Dokumen`;
+    document.getElementById("kpiQaCount").textContent = `${Math.max(0, Number(st.qaCount) || 0)} Aspirasi`;
+  }
+
+  if (isAdminUser) {
+    syncRegisteredCountFromMembers().catch(() => {});
   }
 
   slides = [];
@@ -832,7 +863,7 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
       isCdt,
       waktuDaftar
     });
-    await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
+    await syncRegisteredCountFromMembers();
     await loadLoggedMemberRegistration(mNik);
     showRegMessage("✓ Pendaftaran RAT berhasil disimpan!");
   } catch (err) {
@@ -1000,7 +1031,7 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
       { merge: true }
     );
 
-    await setDoc(doc(db, "stats", "summary"), { terdaftarRegCount: increment(1) }, { merge: true });
+    await syncRegisteredCountFromMembers();
     clearMembersIndexCache();
 
     await loadLoggedMemberRegistration(mNik);
@@ -1790,7 +1821,7 @@ async function loadMasterStats() {
   const snap = await getDoc(doc(db, "stats", "summary"));
   const st = snap.exists() ? snap.data() : {};
   document.getElementById("masterStatsInfo").innerHTML =
-    `Total Terdaftar Master: <span class="text-success">${st.totalCount || 0} Anggota</span> &bull; Hadir Fisik: ${st.hadirFisikCount || 0} &bull; Suara Kuorum: ${st.hadirCount || 0}`;
+    `Total Terdaftar Master: <span class="text-success">${Math.max(0, Number(st.totalCount) || 0)} Anggota</span> &bull; Konfirmasi Pra-RAT: ${Math.max(0, Number(st.terdaftarRegCount) || 0)} &bull; Hadir Fisik: ${Math.max(0, Number(st.hadirFisikCount) || 0)} &bull; Suara Kuorum: ${Math.max(0, Number(st.hadirCount) || 0)}`;
 }
 
 // ==================== MANAJEMEN AKUN LOGIN (50 PER HALAMAN) ====================
@@ -1983,17 +2014,11 @@ window.deleteSingleRegistration = async (nik) => {
       }
     });
 
-    ops.push({
-      type: "set",
-      ref: doc(db, "stats", "summary"),
-      data: { terdaftarRegCount: increment(-1) },
-      options: { merge: true }
-    });
-
     await commitInChunks(ops);
     clearMembersIndexCache();
     doorprizePoolCache = null;
 
+    await syncRegisteredCountFromMembers();
     await loadRegisteredParticipantsAdmin();
     await loadMasterStats();
     alert(`✓ Data registrasi ${nama} (${nik}) berhasil dihapus.`);
@@ -2285,6 +2310,7 @@ document.getElementById("btnUploadMaster")?.addEventListener("click", async () =
     clearMembersIndexCache();
     doorprizePoolCache = null;
     fileInput.value = "";
+    await syncRegisteredCountFromMembers();
     await loadMasterStats();
     await loadMembersAccountTable();
     alert(`✓ Upload selesai!\n• Anggota baru: ${newCount}\n• Diperbarui (status registrasi aman): ${updatedCount}`);
@@ -2361,10 +2387,12 @@ document.getElementById("btnUploadManualRegistrasi")?.addEventListener("click", 
     }
 
     await commitInChunks(ops);
+    await syncRegisteredCountFromMembers();
     fileInput.value = "";
     fb.innerHTML = `<div style="background:#dcfce7; border:1.5px solid #16a34a; padding:10px; border-radius:8px;">✅ Hadir: <strong>${appliedHadir}</strong> | Mewakilkan: <strong>${appliedWakil}</strong> (Dilewati: ${skippedNotFound + skippedInvalid})</div>`;
     await loadRegisteredParticipantsAdmin();
     await loadPresensiData();
+    await loadMasterStats();
   } catch (err) {
     fb.innerHTML = `<p class="small text-danger">Gagal upload registrasi: ${escapeHtml(err.message)}</p>`;
   } finally {
@@ -2439,6 +2467,7 @@ document.getElementById("btnDeleteSingleMember")?.addEventListener("click", asyn
   document.getElementById("delSingleNik").value = "";
   clearMembersIndexCache();
   doorprizePoolCache = null;
+  await syncRegisteredCountFromMembers();
   await loadMasterStats();
   await loadMembersAccountTable();
   await loadRegisteredParticipantsAdmin();
