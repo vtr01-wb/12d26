@@ -967,7 +967,6 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
     return alert("Pilih wakil terlebih dahulu.");
   }
 
-  // Amankan ke variabel lokal agar tidak null saat proses async berlangsung
   const mNik = verifiedMember.nik;
   const mNama = verifiedMember.nama || "-";
   const mDivisi = verifiedMember.divisi || "-";
@@ -987,7 +986,6 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
       diwakiliOleh: { nik: wNik, nama: wNama, divisi: wDivisi }
     });
 
-    // Gunakan setDoc + merge: true agar aman jika field mewakiliList belum ada di dokumen wakil
     await setDoc(
       doc(db, "members", wNik),
       {
@@ -1097,14 +1095,34 @@ function renderMaterials() {
   container.innerHTML = html || `<p class="muted">Belum ada dokumen pada kategori ini.</p>`;
 }
 
+function applyMateriCategoryFilter(cat) {
+  selectedCategory = cat || "ALL";
+
+  document.querySelectorAll("#categoryFilterBar button").forEach((b) => {
+    b.className = b.dataset.cat === selectedCategory ? "btn btn-sm btn-primary" : "btn btn-sm btn-outline";
+  });
+
+  const mobileSelect = document.getElementById("materiMobileSelect");
+  if (mobileSelect && mobileSelect.value !== selectedCategory) {
+    mobileSelect.value = selectedCategory;
+  }
+
+  renderMaterials();
+}
+
 document.querySelectorAll("#categoryFilterBar button").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("#categoryFilterBar button").forEach((b) => b.className = "btn btn-sm btn-outline");
-    btn.className = "btn btn-sm btn-primary";
-    selectedCategory = btn.dataset.cat;
-    renderMaterials();
+    applyMateriCategoryFilter(btn.dataset.cat);
   });
 });
+
+document.getElementById("materiMobileSelect")?.addEventListener("change", (e) => {
+  applyMateriCategoryFilter(e.target.value);
+});
+
+window.pilihMateriMobile = (val) => {
+  applyMateriCategoryFilter(val);
+};
 
 // ==================== 4. TANYA & JAWAB ====================
 window.loadQaData = async () => {
