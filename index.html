@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-title" content="RAT KOPKARSAI" />
   <link rel="apple-touch-icon" href="./logo.png" />
   <link rel="stylesheet" href="./style.css" />
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 </head>
 <body>
   <!-- Banner Status Mode Admin -->
@@ -758,85 +758,81 @@
           </div>
         </div>
 
+        <!-- 2. MASTER ANGGOTA, REGISTRASI, PRESENSI & HAPUS DATA -->
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">2. Master Database Anggota &amp; Kelola Data</h3>
-            <button type="button" id="btnDownloadTemplateMember" class="btn btn-sm btn-outline">Unduh Template Excel</button>
-          </div>
-          <p class="small muted mb-1">
-            Unggah file Excel dengan kolom: <strong>NIK</strong>, <strong>NAMA</strong>, <strong>DIVISI</strong> (opsional: <strong>NO_HP</strong>). Otomatis dipecah per 450 baris dan langsung memperbarui indeks pencarian cepat.
-          </p>
-          <div class="input-row">
-            <input type="file" id="fileMasterExcel" accept=".xlsx,.xls" class="form-control" />
-            <button type="button" id="btnUploadMaster" class="btn btn-primary">Upload Master Anggota</button>
           </div>
 
-          <div style="margin-top:16px; padding:14px; background:#f0fdf4; border:1px solid #86efac; border-radius:10px;">
+          <!-- 2.1 MASTER ANGGOTA -->
+          <div style="padding:14px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px;">
             <div class="flex-between">
               <div>
-                <h4 style="color:#14532d; font-size:0.95rem;">&#128194; Upload Manual Backup Presensi Kehadiran (Excel)</h4>
-                <p class="small muted">Kolom wajib: <strong>NIK</strong> (opsional: <strong>NAMA</strong>, <strong>DIVISI</strong>, <strong>WAKTU</strong>).</p>
+                <h4 style="color:#0f172a; font-size:0.95rem;">1. Upload Master Anggota (Excel)</h4>
+                <p class="small muted">Kolom: <strong>NIK</strong>, <strong>NAMA</strong>, <strong>DIVISI</strong> (opsional: <strong>NO_HP</strong>). Tidak mereset anggota yang sudah registrasi.</p>
+              </div>
+              <button type="button" id="btnDownloadTemplateMember" class="btn btn-sm btn-outline">Unduh Template Excel</button>
+            </div>
+            <div class="input-row mt-1">
+              <input type="file" id="fileMasterExcel" accept=".xlsx,.xls" class="form-control" />
+              <button type="button" id="btnUploadMaster" class="btn btn-primary">Upload Master Anggota</button>
+            </div>
+          </div>
+
+          <!-- 2.2 UPLOAD MANUAL REGISTRASI -->
+          <div style="margin-top:14px; padding:14px; background:#eff6ff; border:1px solid #93c5fd; border-radius:10px;">
+            <div class="flex-between">
+              <div>
+                <h4 style="color:#1e3a8a; font-size:0.95rem;">2. Upload Manual Registrasi / Pendaftaran RAT (Excel)</h4>
+                <p class="small muted">Kolom wajib: <strong>NIK</strong>, <strong>STATUS</strong> (<code>hadir</code> / <code>mewakilkan</code>). Opsional: <strong>NO_HP</strong>, <strong>CDT</strong> (Ya/Tidak), <strong>WAKIL_NIK</strong> (jika mewakilkan).</p>
+              </div>
+              <button type="button" id="btnDownloadTemplateRegistrasi" class="btn btn-sm btn-outline">Unduh Template Excel</button>
+            </div>
+            <div class="input-row mt-1">
+              <input type="file" id="fileUploadManualRegistrasi" accept=".xlsx,.xls" class="form-control" />
+              <button type="button" id="btnUploadManualRegistrasi" class="btn btn-primary">Upload &amp; Terapkan Registrasi</button>
+            </div>
+            <div id="uploadRegistrasiFeedback" class="mt-1"></div>
+          </div>
+
+          <!-- 2.3 UPLOAD MANUAL PRESENSI -->
+          <div style="margin-top:14px; padding:14px; background:#f0fdf4; border:1px solid #86efac; border-radius:10px;">
+            <div class="flex-between">
+              <div>
+                <h4 style="color:#14532d; font-size:0.95rem;">3. Upload Manual Backup Presensi Kehadiran (Excel)</h4>
+                <p class="small muted">Kolom wajib: <strong>NIK</strong> (opsional: <strong>WAKTU</strong>). Hanya memperbarui anggota yang <strong>sudah registrasi Hadir</strong>.</p>
               </div>
               <button type="button" id="btnDownloadTemplatePresensi" class="btn btn-sm btn-outline">Unduh Template Excel</button>
             </div>
             <div class="input-row mt-1">
               <input type="file" id="fileUploadManualPresensi" accept=".xlsx,.xls" class="form-control" />
-              <button type="button" id="btnUploadManualPresensi" class="btn btn-primary">Upload &amp; Terapkan Presensi</button>
+              <button type="button" id="btnUploadManualPresensi" class="btn btn-success">Upload &amp; Terapkan Presensi</button>
             </div>
             <div id="uploadPresensiFeedback" class="mt-1"></div>
           </div>
 
-          <div class="grid-2 mt-2" style="background:#fef2f2; border:1px solid #fecaca; border-radius:10px; padding:12px;">
-            <div>
-              <label class="small" style="font-weight:700; color:#991b1b;">Hapus Data Anggota Tertentu (NIK)</label>
-              <div class="input-row mt-1">
-                <input type="text" id="delSingleNik" class="form-control" placeholder="Ketik NIK anggota..." />
-                <button type="button" id="btnDeleteSingleMember" class="btn btn-danger btn-sm">Hapus 1 Anggota</button>
+          <!-- 2.4 HAPUS DATA ANGGOTA & RESET -->
+          <div style="margin-top:14px; background:#fef2f2; border:1px solid #fecaca; border-radius:10px; padding:14px;">
+            <h4 style="color:#991b1b; font-size:0.95rem; margin-bottom:8px;">4. Hapus Data Anggota &amp; Reset Presensi</h4>
+            <div class="grid-2">
+              <div>
+                <label class="small" style="font-weight:700; color:#991b1b;">Hapus Data Anggota Tertentu (NIK)</label>
+                <div class="input-row mt-1">
+                  <input type="text" id="delSingleNik" class="form-control" placeholder="Ketik NIK anggota..." />
+                  <button type="button" id="btnDeleteSingleMember" class="btn btn-danger btn-sm">Hapus 1 Anggota</button>
+                </div>
               </div>
-            </div>
-            <div style="display:flex; flex-direction:column; justify-content:space-between;">
-              <label class="small" style="font-weight:700; color:#991b1b;">Reset Data Presensi / Hapus Seluruh Master</label>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
-                <button type="button" id="btnResetAllPresensiAdmin" class="btn btn-accent btn-sm">&#128260; Hapus Semua Presensi</button>
-                <button type="button" id="btnDeleteAllMembers" class="btn btn-danger btn-sm">&#128465;&#65039; Hapus Semua Master</button>
+              <div style="display:flex; flex-direction:column; justify-content:space-between;">
+                <label class="small" style="font-weight:700; color:#991b1b;">Reset Data Presensi / Hapus Seluruh Master</label>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+                  <button type="button" id="btnResetAllPresensiAdmin" class="btn btn-accent btn-sm">&#128260; Hapus Semua Presensi</button>
+                  <button type="button" id="btnDeleteAllMembers" class="btn btn-danger btn-sm">&#128465;&#65039; Hapus Semua Master</button>
+                </div>
               </div>
             </div>
           </div>
 
           <p class="small mt-1" id="masterStatsInfo" style="font-weight:700;">Memuat statistik database...</p>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title">&#128273; Manajemen Akun Login &amp; Kontak Anggota</h3>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" onclick="loadMembersAccountTable()" class="btn btn-sm btn-outline">Segarkan</button>
-              <button type="button" id="btnDownloadAkunExcel" class="btn btn-sm btn-success">&#128229; Download Data Akun (Excel)</button>
-            </div>
-          </div>
-          <div class="input-row mb-1">
-            <input type="text" id="searchAkunAnggota" class="form-control" placeholder="Cari NIK, Nama Anggota, Divisi, No HP, atau Username..." />
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>No</th>
-                  <th>NIK</th>
-                  <th>Nama Anggota</th>
-                  <th>Divisi</th>
-                  <th>No. HP</th>
-                  <th>Username Login</th>
-                  <th>Password Login</th>
-                  <th>Status Akun</th>
-                  <th>Aksi</th>
-                </tr>
-              </thead>
-              <tbody id="adminAkunTableBody">
-                <tr><td colspan="9" class="text-center muted">Memuat daftar akun anggota...</td></tr>
-              </tbody>
-            </table>
-          </div>
         </div>
 
         <div class="card">
@@ -911,6 +907,40 @@
               </thead>
               <tbody id="adminUploadedPrizesBody">
                 <tr><td colspan="5" class="text-center muted">Belum ada daftar hadiah yang diunggah.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- BAGIAN PALING BAWAH: MANAJEMEN AKUN LOGIN & KONTAK ANGGOTA -->
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">&#128273; Manajemen Akun Login &amp; Kontak Anggota</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" onclick="loadMembersAccountTable()" class="btn btn-sm btn-outline">Segarkan</button>
+              <button type="button" id="btnDownloadAkunExcel" class="btn btn-sm btn-success">&#128229; Download Data Akun (Excel)</button>
+            </div>
+          </div>
+          <div class="input-row mb-1">
+            <input type="text" id="searchAkunAnggota" class="form-control" placeholder="Cari NIK, Nama Anggota, Divisi, No HP, atau Username..." />
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>No</th>
+                  <th>NIK</th>
+                  <th>Nama Anggota</th>
+                  <th>Divisi</th>
+                  <th>No. HP</th>
+                  <th>Username Login</th>
+                  <th>Password Login</th>
+                  <th>Status Akun</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="adminAkunTableBody">
+                <tr><td colspan="9" class="text-center muted">Memuat daftar akun anggota...</td></tr>
               </tbody>
             </table>
           </div>
