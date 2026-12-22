@@ -292,7 +292,7 @@ async function handleUnifiedAuthButtonClick() {
     if (!confirm("Keluar (Sign Out) dari akun anggota Anda?")) return;
     clearMemberSession();
     syncAuthUI();
-    switchView("home");
+    switchView("home", true);
     return;
   }
   if (isAdminUser && auth.currentUser) {
@@ -300,6 +300,7 @@ async function handleUnifiedAuthButtonClick() {
     clearMembersIndexCache();
     doorprizePoolCache = null;
     await signOut(auth);
+    switchView("home", true);
     return;
   }
   openUnifiedLoginPopup();
@@ -316,6 +317,7 @@ document.getElementById("btnLogoutGlobal")?.addEventListener("click", async () =
     clearMembersIndexCache();
     doorprizePoolCache = null;
     await signOut(auth);
+    switchView("home", true);
   }
 });
 
@@ -380,8 +382,10 @@ document.getElementById("formUnifiedLogin")?.addEventListener("submit", async (e
       username: matched.username || matched.nik
     }));
 
+    isAdminUser = false; // Pastikan state admin langsung nonaktif
     closeUnifiedLoginPopup();
     syncAuthUI();
+    switchView("home", true); // Langsung pindah ke Home saat ganti ke login user
 
     if (String(matched.password || matched.nik) === String(matched.nik)) {
       if (confirm(`Selamat datang, ${matched.nama}!\nAnda masih menggunakan password default (NIK 6 digit). Ingin mengganti Username & Password sekarang?`)) {
@@ -418,7 +422,7 @@ document.getElementById("btnCloseMemberChangeModal")?.addEventListener("click", 
 document.getElementById("btnSideMemberLogout")?.addEventListener("click", () => {
   clearMemberSession();
   syncAuthUI();
-  switchView("home");
+  switchView("home", true);
 });
 
 document.getElementById("formMemberChangeAccount")?.addEventListener("submit", async (e) => {
@@ -490,7 +494,7 @@ initGlobalAuth((adminState) => {
   const activeNav = document.querySelector(".nav-item.active");
   const currentView = activeNav ? activeNav.dataset.view : "home";
   if (!isAdminUser && ["presensi", "bingkisan", "admin"].includes(currentView)) {
-    switchView("home");
+    switchView("home", true);
   } else {
     switchView(currentView, true);
   }
@@ -576,13 +580,13 @@ async function loadDashboardData() {
     getDocs(collection(db, "gallery"))
   ]);
 
-  let rundownText = "08.00 - Presensi Kehadiran Peserta\n09.00 - Pembukaan & Laporan Kuorum\n09.30 - Penyampaian LPJ Pengurus & Pengawas\n11.00 - Tanya Jawab & Pengesahan\n12.00 - Pengundian Doorprize RAT";
+  let rundownText = "";
 
   if (cfgRes.status === "fulfilled" && cfgRes.value.exists()) {
     const cfg = cfgRes.value.data();
     if (cfg.judul) document.getElementById("displayJudulAcara").textContent = cfg.judul;
     if (cfg.sambutan) document.getElementById("displaySambutan").textContent = cfg.sambutan;
-    if (cfg.rundown) rundownText = cfg.rundown;
+    rundownText = cfg.rundown !== undefined ? cfg.rundown : "";
     targetKuorum = Number(cfg.targetKuorum) || 50;
     regOpen = cfg.regOpen !== false;
   } else {
@@ -591,10 +595,12 @@ async function loadDashboardData() {
 
   updateRegLockIndicators();
 
-  document.getElementById("displayRundownList").innerHTML = rundownText
-    .split("\n").map((l) => l.trim()).filter(Boolean)
-    .map((line) => `<div class="rundown-row"><strong style="color:#16a34a;">&#9679;</strong><span>${escapeHtml(line)}</span></div>`)
-    .join("");
+  const rundownLines = rundownText.split("\n").map((l) => l.trim()).filter(Boolean);
+  document.getElementById("displayRundownList").innerHTML = rundownLines.length > 0
+    ? rundownLines
+        .map((line) => `<div class="rundown-row"><strong style="color:#16a34a;">&#9679;</strong><span>${escapeHtml(line)}</span></div>`)
+        .join("")
+    : `<p class="small muted">Belum ada rundown acara.</p>`;
 
   if (statRes.status === "fulfilled" && statRes.value.exists()) {
     const st = statRes.value.data();
@@ -1719,7 +1725,7 @@ async function loadConfigAdmin() {
   const cfg = snap.exists() ? snap.data() : {};
   document.getElementById("admJudulAcara").value = cfg.judul || "Selamat Datang, Anggota Koperasi Konsumen Usaha Bersama SAI!";
   document.getElementById("admSambutan").value = cfg.sambutan || "Portal Resmi Rapat Anggota Tahunan Koperasi Konsumen Usaha Bersama SAI";
-  document.getElementById("admRundown").value = cfg.rundown || "08.00 - Presensi Kehadiran Peserta\n09.00 - Pembukaan & Laporan Kuorum\n09.30 - Penyampaian LPJ Pengurus & Pengawas\n11.00 - Tanya Jawab & Pengesahan\n12.00 - Pengundian Doorprize RAT";
+  document.getElementById("admRundown").value = cfg.rundown !== undefined ? cfg.rundown : "";
   document.getElementById("admTargetKuorum").value = cfg.targetKuorum || 50;
   document.getElementById("admRegOpen").value = cfg.regOpen === false ? "false" : "true";
 }
