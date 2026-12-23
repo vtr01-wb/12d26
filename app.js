@@ -169,7 +169,26 @@ async function fetchAllMembersFresh() {
   return snap.docs.map((d) => d.data());
 }
 
-// ==================== SINKRONISASI COUNTER PRA-RAT (SELALU SESUAI LIST) ====================
+// ==================== UPDATE COUNTER HEMAT READS (INCREMENT / DECREMENT) ====================
+async function adjustStatsSummary(deltaObj) {
+  try {
+    if (isAdminUser) {
+      await setDoc(doc(db, "stats", "summary"), deltaObj, { merge: true });
+    } else {
+      const safeNonAdminDelta = {};
+      if (deltaObj.terdaftarRegCount !== undefined) {
+        safeNonAdminDelta.terdaftarRegCount = deltaObj.terdaftarRegCount;
+      }
+      if (Object.keys(safeNonAdminDelta).length > 0) {
+        await updateDoc(doc(db, "stats", "summary"), safeNonAdminDelta);
+      }
+    }
+  } catch (err) {
+    console.warn("Update counter stats/summary dilewati:", err);
+  }
+}
+
+// ==================== SINKRONISASI COUNTER PRA-RAT (KHUSUS REKONSILIASI / ADMIN) ====================
 async function syncRegisteredCountFromMembers(membersList = null) {
   try {
     const members = Array.isArray(membersList) ? membersList : await fetchAllMembersFresh();
@@ -195,7 +214,6 @@ async function syncRegisteredCountFromMembers(membersList = null) {
         { merge: true }
       );
     } else {
-      // Non-admin hanya boleh update 'terdaftarRegCount' sesuai Firestore Rules
       await updateDoc(doc(db, "stats", "summary"), {
         terdaftarRegCount: totalTerdaftarReg
       });
@@ -676,10 +694,6 @@ async function loadDashboardData() {
     document.getElementById("kpiQaCount").textContent = `${Math.max(0, Number(st.qaCount) || 0)} Aspirasi`;
   }
 
-  if (isAdminUser) {
-    syncRegisteredCountFromMembers().catch(() => {});
-  }
-
   slides = [];
   if (galRes.status === "fulfilled" && !galRes.value.empty) {
     galRes.value.forEach((d) => slides.push({ id: d.id, ...d.data() }));
@@ -875,6 +889,7 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
   btn.disabled = true;
 
   try {
+    const wasRegistered = verifiedMember.status === "hadir" || verifiedMember.status === "mewakilkan";
     const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
     await updateDoc(doc(db, "members", mNik), {
       status: "hadir",
@@ -884,7 +899,9 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
       pernyataanHadirAccepted: true,
       waktuPernyataan: new Date().toISOString()
     });
-    await syncRegisteredCountFromMembers();
+    if (!wasRegistered) {
+      await adjustStatsSummary({ terdaftarRegCount: increment(1) });
+    }
     await loadLoggedMemberRegistration(mNik);
     showRegMessage("✓ Pendaftaran RAT berhasil disimpan!");
   } catch (err) {
@@ -1041,6 +1058,7 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
   btn.disabled = true;
 
   try {
+    const wasRegistered = verifiedMember.status === "hadir" || verifiedMember.status === "mewakilkan";
     const waktuDaftar = new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
 
     await updateDoc(doc(db, "members", mNik), {
@@ -1066,7 +1084,9 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
       { merge: true }
     );
 
-    await syncRegisteredCountFromMembers();
+    if (!wasRegistered) {
+      await adjustStatsSummary({ terdaftarRegCount: increment(1) });
+    }
     clearMembersIndexCache();
 
     await loadLoggedMemberRegistration(mNik);
@@ -2024,6 +2044,8 @@ window.deleteSingleRegistration = async (nik) => {
 
   try {
     const ops = [];
+    const wasRegistered = target?.status === "hadir" || target?.status === "mewakilkan";
+    const wasCheckedIn = Boolean(target?.checkedIn || target?.hadir);
 
     if (target && target.status === "mewakilkan" && target.diwakiliOleh?.nik) {
       ops.push({
@@ -2049,11 +2071,22 @@ window.deleteSingleRegistration = async (nik) => {
       }
     });
 
+    if (wasRegistered || wasCheckedIn) {
+      const statsDelta = {};
+      if (wasRegistered) statsDelta.terdaftarRegCount = increment(-1);
+      if (wasCheckedIn) statsDelta.hadirFisikCount = increment(-1);
+      ops.push({
+        type: "set",
+        ref: doc(db, "stats", "summary"),
+        data: statsDelta,
+        options: { merge: true }
+      });
+    }
+
     await commitInChunks(ops);
     clearMembersIndexCache();
     doorprizePoolCache = null;
 
-    await syncRegisteredCountFromMembers();
     await loadRegisteredParticipantsAdmin();
     await loadMasterStats();
     alert(`✓ Data registrasi ${nama} (${nik}) berhasil dihapus.`);
@@ -2498,11 +2531,22 @@ document.getElementById("btnDeleteSingleMember")?.addEventListener("click", asyn
   if (!nik) return alert("Masukkan NIK anggota yang akan dihapus.");
   if (!confirm(`Hapus data anggota NIK ${nik}?`)) return;
   if (!(await verifyAdminPassword(`menghapus anggota NIK ${nik}`))) return;
+
+  const targetSnap = await getDoc(doc(db, "members", nik));
+  const targetData = targetSnap.exists() ? targetSnap.data() : null;
+  const wasRegistered = targetData?.status === "hadir" || targetData?.status === "mewakilkan";
+  const wasCheckedIn = Boolean(targetData?.checkedIn || targetData?.hadir);
+
   await deleteDoc(doc(db, "members", nik));
+  await adjustStatsSummary({
+    totalCount: increment(-1),
+    ...(wasRegistered ? { terdaftarRegCount: increment(-1) } : {}),
+    ...(wasCheckedIn ? { hadirFisikCount: increment(-1) } : {})
+  });
+
   document.getElementById("delSingleNik").value = "";
   clearMembersIndexCache();
   doorprizePoolCache = null;
-  await syncRegisteredCountFromMembers();
   await loadMasterStats();
   await loadMembersAccountTable();
   await loadRegisteredParticipantsAdmin();
