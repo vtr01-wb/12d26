@@ -171,28 +171,41 @@ async function fetchAllMembersFresh() {
 
 // ==================== SINKRONISASI COUNTER PRA-RAT (SELALU SESUAI LIST) ====================
 async function syncRegisteredCountFromMembers(membersList = null) {
-  const members = Array.isArray(membersList) ? membersList : await fetchAllMembersFresh();
-  const totalTerdaftarReg = members.filter(
-    (m) => m.status === "hadir" || m.status === "mewakilkan"
-  ).length;
-  const hadirFisikCount = members.filter(
-    (m) => m.status === "hadir" && (m.checkedIn || m.hadir)
-  ).length;
+  try {
+    const members = Array.isArray(membersList) ? membersList : await fetchAllMembersFresh();
+    const totalTerdaftarReg = members.filter(
+      (m) => m.status === "hadir" || m.status === "mewakilkan"
+    ).length;
 
-  await setDoc(
-    doc(db, "stats", "summary"),
-    {
-      totalCount: members.length,
-      terdaftarRegCount: totalTerdaftarReg,
-      hadirFisikCount
-    },
-    { merge: true }
-  );
+    const donutRegVal = document.getElementById("donutRegVal");
+    if (donutRegVal) donutRegVal.textContent = `${totalTerdaftarReg} Orang`;
 
-  const donutRegVal = document.getElementById("donutRegVal");
-  if (donutRegVal) donutRegVal.textContent = `${totalTerdaftarReg} Orang`;
+    if (isAdminUser) {
+      const hadirFisikCount = members.filter(
+        (m) => m.status === "hadir" && (m.checkedIn || m.hadir)
+      ).length;
 
-  return totalTerdaftarReg;
+      await setDoc(
+        doc(db, "stats", "summary"),
+        {
+          totalCount: members.length,
+          terdaftarRegCount: totalTerdaftarReg,
+          hadirFisikCount
+        },
+        { merge: true }
+      );
+    } else {
+      // Non-admin hanya boleh update 'terdaftarRegCount' sesuai Firestore Rules
+      await updateDoc(doc(db, "stats", "summary"), {
+        terdaftarRegCount: totalTerdaftarReg
+      });
+    }
+
+    return totalTerdaftarReg;
+  } catch (err) {
+    console.warn("Sinkronisasi stats/summary dilewati:", err);
+    return null;
+  }
 }
 
 // ==================== VERIFIKASI PASSWORD ADMIN (KHUSUS AKSI HAPUS/RESET) ====================
