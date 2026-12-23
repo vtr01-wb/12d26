@@ -834,6 +834,8 @@ document.getElementById("btnPilihHadir")?.addEventListener("click", () => {
   document.getElementById("hadirSelectionBox").classList.remove("hidden");
   document.getElementById("inputHadirNoHp").value = verifiedMember.noHp || "";
   document.getElementById("selectHadirCdt").value = verifiedMember.isCdt || "";
+  const chkHadir = document.getElementById("chkPernyataanHadir");
+  if (chkHadir) chkHadir.checked = false;
   document.getElementById("inputHadirNoHp").focus();
 });
 
@@ -846,11 +848,15 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
   const mNik = verifiedMember.nik;
   const cleanNoHp = document.getElementById("inputHadirNoHp").value.trim().replace(/[\s\-()]/g, "");
   const isCdt = document.getElementById("selectHadirCdt").value;
+  const chkHadir = document.getElementById("chkPernyataanHadir");
 
   if (!cleanNoHp || !/^\+?\d{9,15}$/.test(cleanNoHp)) {
     return showRegMessage("Masukkan Nomor HP / WhatsApp yang valid (9–15 digit).", true);
   }
   if (!isCdt) return showRegMessage("Pilih status CDT terlebih dahulu.", true);
+  if (!chkHadir?.checked) {
+    return showRegMessage("Centang pernyataan kesediaan mengikuti rangkaian acara RAT sampai selesai terlebih dahulu.", true);
+  }
 
   const btn = document.getElementById("btnConfirmHadir");
   btn.disabled = true;
@@ -861,7 +867,9 @@ document.getElementById("btnConfirmHadir")?.addEventListener("click", async () =
       status: "hadir",
       noHp: cleanNoHp,
       isCdt,
-      waktuDaftar
+      waktuDaftar,
+      pernyataanHadirAccepted: true,
+      waktuPernyataan: new Date().toISOString()
     });
     await syncRegisteredCountFromMembers();
     await loadLoggedMemberRegistration(mNik);
@@ -973,6 +981,13 @@ function tampilkanWakilTerpilih(m) {
   document.getElementById("selWakilDivisi").textContent = m.divisi || "-";
   document.getElementById("selWakilKuota").textContent = `${countHeld + 1}/10 orang`;
 
+  const lblKuasa = document.getElementById("lblPernyataanKuasa");
+  if (lblKuasa) {
+    lblKuasa.textContent = `Saya memberikan kuasa kepada '${m.nama}' untuk mewakili saya.`;
+  }
+  const chkKuasa = document.getElementById("chkPernyataanKuasa");
+  if (chkKuasa) chkKuasa.checked = false;
+
   const overWarnEl = document.getElementById("selWakilOverLimitWarn");
   if (countHeld + 1 > 10) {
     overWarnEl.classList.remove("hidden");
@@ -1003,6 +1018,11 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
   const wNik = selectedWakil.nik;
   const wNama = selectedWakil.nama || "-";
   const wDivisi = selectedWakil.divisi || "-";
+  const chkKuasa = document.getElementById("chkPernyataanKuasa");
+
+  if (!chkKuasa?.checked) {
+    return showRegMessage(`Centang pernyataan pemberian kuasa kepada '${wNama}' terlebih dahulu.`, true);
+  }
 
   const btn = document.getElementById("btnConfirmTidakHadir");
   btn.disabled = true;
@@ -1013,7 +1033,9 @@ document.getElementById("btnConfirmTidakHadir")?.addEventListener("click", async
     await updateDoc(doc(db, "members", mNik), {
       status: "mewakilkan",
       waktuDaftar,
-      diwakiliOleh: { nik: wNik, nama: wNama, divisi: wDivisi }
+      diwakiliOleh: { nik: wNik, nama: wNama, divisi: wDivisi },
+      pernyataanKuasaAccepted: true,
+      waktuPernyataan: new Date().toISOString()
     });
 
     await setDoc(
